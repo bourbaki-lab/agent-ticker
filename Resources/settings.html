@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #0d1016;
+      color: #edf2f7;
+      font-family: "SF Pro Display", "Apple SD Gothic Neo", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 13px;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+    .wrap {
+      padding: 15px 19px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+      height: 100%;
+    }
+    .section {
+      background: #141923;
+      border: 1px solid #232c3d;
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 9px;
+      gap: 8px;
+    }
+    .sec-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #ffd670;
+      letter-spacing: -0.01em;
+    }
+    .sec-sub {
+      font-size: 11.5px;
+      color: #8f9bb3;
+    }
+
+    /* Visual Multi-Monitor Map */
+    .monitor-stage {
+      position: relative;
+      width: 100%;
+      height: 162px;
+      background: radial-gradient(circle at 50% 50%, #101520 0%, #090c12 100%);
+      border: 1px solid #20293a;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 9px;
+    }
+    .mon-box {
+      position: absolute;
+      border-radius: 6px;
+      background: #1a2232;
+      border: 1.5px solid #33415a;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 4px;
+      text-align: center;
+      transition: all 140ms ease;
+      overflow: hidden;
+    }
+    .mon-box:hover {
+      border-color: #ffd670;
+      background: #202a3d;
+    }
+    .mon-box.active {
+      background: linear-gradient(180deg, rgba(255, 198, 66, 0.2), rgba(255, 178, 36, 0.1));
+      border: 2px solid #ffca4d;
+      box-shadow: 0 0 14px rgba(255, 196, 61, 0.28), inset 0 0 12px rgba(255, 196, 61, 0.12);
+    }
+    .mon-box .mon-ticker-preview {
+      position: absolute;
+      left: 3px;
+      right: 3px;
+      height: 4px;
+      border-radius: 2px;
+      background: #ffca4d;
+      box-shadow: 0 0 6px #ffbe3b;
+      opacity: 0;
+      transition: opacity 140ms ease;
+    }
+    .mon-box.active .mon-ticker-preview { opacity: 1; }
+    .mon-box.pos-top .mon-ticker-preview { top: 4px; }
+    .mon-box.pos-bottom .mon-ticker-preview { bottom: 4px; }
+    .mon-name {
+      font-size: 11px;
+      font-weight: 700;
+      color: #f1f5f9;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+    .mon-box.active .mon-name { color: #ffe399; }
+    .mon-dim {
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 10px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+    .mon-badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      color: #ffd670;
+      margin-top: 2px;
+    }
+
+    .mon-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .btn {
+      background: #1c2433;
+      border: 1px solid #2f3b52;
+      color: #dce4f2;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .btn:hover { border-color: #64748b; background: #232d40; }
+    .btn.active {
+      background: rgba(255, 198, 66, 0.18);
+      border-color: #ffca4d;
+      color: #ffe399;
+    }
+    .btn.small { padding: 3px 8px; font-size: 11.5px; }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 5px 0;
+    }
+    .row + .row { border-top: 1px solid #1d2536; }
+    .label { color: #cbd5e1; font-weight: 500; }
+    .seg {
+      display: inline-flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .theme-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+    .theme-card {
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid #2b3548;
+      background: #10141d;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .theme-card:hover { border-color: #526380; }
+    .theme-card.active {
+      border-color: #ffca4d;
+      background: rgba(255, 198, 66, 0.12);
+    }
+    .theme-title { font-size: 12px; font-weight: 700; color: #f8fafc; }
+    .theme-desc { font-size: 11px; color: #8f9bb3; margin-top: 2px; }
+
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    input[type="range"] {
+      accent-color: #ffca4d;
+      width: 120px;
+      cursor: pointer;
+    }
+    .val {
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 11.5px;
+      color: #ffd670;
+      width: 38px;
+      text-align: right;
+    }
+
+    .chip-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border-radius: 6px;
+      border: 1px solid #2b3548;
+      background: #10141d;
+      color: #94a3b8;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 120ms ease;
+    }
+    .chip.active {
+      border-color: rgba(110, 255, 184, 0.55);
+      background: rgba(52, 235, 148, 0.12);
+      color: #e2fff0;
+    }
+    .dot {
+      width: 6px; height: 6px; border-radius: 999px; background: #475569;
+    }
+    .chip.active .dot {
+      background: #5effad; box-shadow: 0 0 6px #38f294;
+    }
+
+    .footer-note {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: #7e8ca6;
+      padding: 0 2px;
+    }
+    kbd {
+      background: #1d2536;
+      border: 1px solid #323e56;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 10.5px;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+
+    <!-- 1. Visual Monitor Selector -->
+    <div class="section">
+      <div class="sec-head">
+        <div>
+          <div class="sec-title" id="t-mon-title">Display Selection</div>
+          <div class="sec-sub" id="mon-hint">Click a display to move the ticker immediately</div>
+        </div>
+        <div class="seg">
+          <button id="mode-single" class="btn small active" type="button">Single</button>
+          <button id="mode-multi" class="btn small" type="button">Multi</button>
+        </div>
+      </div>
+
+      <div id="monitor-stage" class="monitor-stage"></div>
+      <div class="mon-pills" id="monitor-pills"></div>
+    </div>
+
+    <!-- 2. Position, Layout & Language -->
+    <div class="section">
+      <div class="sec-head">
+        <div class="sec-title" id="t-layout-title">Layout · Speed · Language</div>
+        <div class="sec-sub" id="t-layout-sub">Instant live preview</div>
+      </div>
+      <div class="row">
+        <span class="label" id="t-pos-label">Position</span>
+        <div class="seg" id="pos-seg"></div>
+      </div>
+      <div class="row">
+        <span class="label" id="t-size-label">Bar Height · Font</span>
+        <div class="seg" id="size-seg"></div>
+      </div>
+      <div class="row">
+        <span class="label" id="t-speed-label">Scroll Speed</span>
+        <div class="slider-wrap">
+          <input id="speed-range" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
+          <span id="speed-val" class="val">1.0x</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="label" id="t-opacity-label">Opacity</span>
+        <div class="slider-wrap">
+          <input id="opacity-range" type="range" min="0.72" max="1.0" step="0.02" value="0.96" />
+          <span id="opacity-val" class="val">96%</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="label" id="t-lang-label">Language</span>
+        <div class="seg" id="lang-seg"></div>
+      </div>
+      <div class="row">
+        <span class="label" id="t-opts-label">Options</span>
+        <div class="seg" id="toggles-seg"></div>
+      </div>
+      <div class="row" id="trans-row" style="display:none; margin-top:4px;">
+        <span class="label" id="t-trans-label">Translation</span>
+        <div class="seg" id="trans-status-bar" style="align-items:center; gap:8px;"></div>
+      </div>
+    </div>
+
+    <!-- 3. Style Themes -->
+    <div class="section">
+      <div class="sec-head">
+        <div class="sec-title" id="t-theme-title">Ticker Theme</div>
+      </div>
+      <div class="theme-grid" id="theme-grid"></div>
+    </div>
+
+    <!-- 4. Sources -->
+    <div class="section">
+      <div class="sec-head">
+        <div class="sec-title" id="t-src-title">Feed Sources</div>
+        <button id="refresh-btn" class="btn small" type="button">Refresh Now</button>
+      </div>
+      <div class="chip-grid" id="source-chips"></div>
+    </div>
+
+    <div class="footer-note">
+      <span id="t-shortcuts">Hotkeys: <kbd>⌃⌥⌘B</kbd> Blind · <kbd>⌃⌥⌘H</kbd> Hide · <kbd>⌃⌥⌘T</kbd> Click-Through</span>
+      <span id="t-autosave">Auto-saved locally</span>
+    </div>
+
+  </div>
+
+  <script>
+    const COPY = {
+      en: {
+        monTitle: "Display Selection",
+        modeSingle: "Single",
+        modeMulti: "Multi-Display",
+        primaryTag: " · Primary",
+        activeBadge: "● Active",
+        allDisplays: (n) => `All ${n} Displays`,
+        hintSingle: (n) => `Click a display to move the ticker immediately (${n} selected)`,
+        hintMulti: (n) => `Showing on ${n} displays · click any display to toggle`,
+        layoutTitle: "Layout · Speed · Language",
+        layoutSub: "Applies instantly",
+        posLabel: "Position",
+        sizeLabel: "Bar Height · Font",
+        speedLabel: "Scroll Speed",
+        opacityLabel: "Opacity",
+        langLabel: "Language",
+        optsLabel: "Options",
+        themeTitle: "Ticker Style Theme",
+        srcTitle: "Feed Sources",
+        refreshBtn: "Refresh Now",
+        shortcuts: 'Hotkeys: <kbd>⌃⌥⌘B</kbd> Blind · <kbd>⌃⌥⌘H</kbd> Hide · <kbd>⌃⌥⌘T</kbd> Click-Through',
+        autosave: "Auto-saved locally",
+        positions: [
+          { id: "bottomAboveDock", label: "Bottom (Above Dock)" },
+          { id: "bottomEdge",      label: "Bottom Edge" },
+          { id: "topBelowMenuBar", label: "Top (Below Menu)" }
+        ],
+        sizes: [
+          { id: "slim",     label: "Slim 30px" },
+          { id: "standard", label: "Default 34px" },
+          { id: "large",    label: "Large 42px" }
+        ],
+        langs: [
+          { id: "auto", label: "Auto" },
+          { id: "en",   label: "English" },
+          { id: "ko",   label: "한국어" }
+        ],
+        toggles: {
+          reasoningMode: "💭 Live Reasoning",
+          translateReasoning: "🌐 Translate EN→KO",
+          inset: "Inset Margin",
+          blindMode: "🔒 Blind Mode",
+          clickThrough: "Click-Through",
+          launchAtLogin: "Launch at Login"
+        },
+        transLabel: "On-Device MT",
+        transStatus: {
+          installed: "✓ Apple On-Device EN→KO ready (100% offline)",
+          needs_download: "Offline EN→KO pack not installed",
+          downloading: "Downloading Apple EN→KO pack…",
+          unsupported_os: "Requires macOS 15+ (Translation framework)",
+          unavailable: "On-device translation unavailable on this Mac",
+          checking: "Checking Apple translation pack…"
+        },
+        transDownloadBtn: "Download Pack (1-time)",
+        themes: [
+          { id: "slim-amber", title: "D+ High-Contrast Slim Amber", desc: "Crisp warm amber LED + subtle scanline (Default)" },
+          { id: "led-matrix", title: "A. Exchange LED Dot Matrix",  desc: "Dot-matrix pitch + vivid neon bloom + glint sweep" },
+          { id: "bloomberg",  title: "B. Bloomberg Breaking Bar",   desc: "Pinned amber LIVE badge + crisp sans typography" },
+          { id: "glass-neon", title: "C. macOS Glass Neon Dock",    desc: "Translucent floating pill + sparkling separators" }
+        ],
+        sources: [
+          { id: "antigravity", label: "Antigravity" },
+          { id: "claude",      label: "Claude Code" },
+          { id: "codex",       label: "Codex" },
+          { id: "quota",       label: "Remaining Quota (AGY · Codex · Claude)" },
+          { id: "system",      label: "Local Mac (CPU · RAM · Battery)" },
+          { id: "custom",      label: "Custom Push / Webhook" }
+        ]
+      },
+      ko: {
+        monTitle: "표시 모니터 선택",
+        modeSingle: "1대만",
+        modeMulti: "여러 대 동시",
+        primaryTag: " · 메인",
+        activeBadge: "● 표시 중",
+        allDisplays: (n) => `전체 ${n}대 동시`,
+        hintSingle: (n) => `모니터를 클릭하면 전광판이 즉시 이동합니다 (현재 ${n}대 선택)`,
+        hintMulti: (n) => `현재 ${n}대 모니터에 동시 표시 중 · 클릭해 켜고 끌 수 있습니다`,
+        layoutTitle: "위치 · 크기 · 속도 · 언어",
+        layoutSub: "클릭 즉시 실시간 반영",
+        posLabel: "화면 위치",
+        sizeLabel: "높이 · 글자 크기",
+        speedLabel: "흐름 속도",
+        opacityLabel: "투명도",
+        langLabel: "표시 언어",
+        optsLabel: "옵션",
+        themeTitle: "전광판 스타일 테마",
+        srcTitle: "표시 소스 필터",
+        refreshBtn: "지금 새로고침",
+        shortcuts: '단축키: <kbd>⌃⌥⌘B</kbd> 블라인드 · <kbd>⌃⌥⌘H</kbd> 숨김 · <kbd>⌃⌥⌘T</kbd> 클릭통과',
+        autosave: "모든 설정 자동 저장",
+        positions: [
+          { id: "bottomAboveDock", label: "하단 (독 위)" },
+          { id: "bottomEdge",      label: "최하단 밀착" },
+          { id: "topBelowMenuBar", label: "상단 (메뉴바 아래)" }
+        ],
+        sizes: [
+          { id: "slim",     label: "슬림 30px" },
+          { id: "standard", label: "기본 34px" },
+          { id: "large",    label: "크게 42px" }
+        ],
+        langs: [
+          { id: "auto", label: "자동" },
+          { id: "en",   label: "English" },
+          { id: "ko",   label: "한국어" }
+        ],
+        toggles: {
+          reasoningMode: "💭 추론 중계",
+          translateReasoning: "🌐 영어 추론 번역",
+          inset: "여백형 바",
+          blindMode: "🔒 블라인드",
+          clickThrough: "클릭 통과",
+          launchAtLogin: "자동 실행"
+        },
+        transLabel: "온디바이스 번역",
+        transStatus: {
+          installed: "✓ Apple 온디바이스 한영 번역 준비됨 (100% 오프라인)",
+          needs_download: "macOS 오프라인 영→한 번역팩 미설치",
+          downloading: "Apple 영→한 언어팩 다운로드 중…",
+          unsupported_os: "macOS 15 이상에서 지원됩니다",
+          unavailable: "이 Mac에서는 온디바이스 번역을 사용할 수 없습니다",
+          checking: "번역 언어팩 확인 중…"
+        },
+        transDownloadBtn: "언어팩 다운로드 (1회)",
+        themes: [
+          { id: "slim-amber", title: "D+ 고가독성 슬림 앰버", desc: "선명한 밝은 앰버 + 옅은 스캔라인 (기본)" },
+          { id: "led-matrix", title: "A. 거래소 LED 도트",    desc: "도트 격자 + 강한 네온 발광 + 빛 스윕" },
+          { id: "bloomberg",  title: "B. 블룸버그 뉴스 바",   desc: "좌측 오렌지 LIVE 배지 + 고대비 서체" },
+          { id: "glass-neon", title: "C. macOS 글래스 네온",  desc: "반투명 유리 알약 바 + 반짝임 별 구분자" }
+        ],
+        sources: [
+          { id: "antigravity", label: "Antigravity" },
+          { id: "claude",      label: "Claude Code" },
+          { id: "codex",       label: "Codex" },
+          { id: "quota",       label: "잔여 한도 (AGY · Codex · Claude)" },
+          { id: "system",      label: "로컬 Mac (CPU · RAM · 배터리)" },
+          { id: "custom",      label: "외부 Push / Webhook 피드" }
+        ]
+      }
+    };
+
+    let curState = null;
+    let multiMode = false;
+
+    function escapeHtml(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function post(payload) {
+      try {
+        window.webkit.messageHandlers.settingsAction.postMessage(payload);
+      } catch (_) {}
+    }
+
+    function patch(obj) {
+      post({ cmd: "patch", patch: obj });
+    }
+
+    function activeCopy(cfg) {
+      const code = (cfg && cfg.effectiveLanguage) || "en";
+      return String(code).startsWith("ko") ? COPY.ko : COPY.en;
+    }
+
+    function isScreenSelected(scr, cfg) {
+      const sel = cfg.selectedScreens || [];
+      if (!sel.length) return !!scr.isPrimary;
+      return sel.includes(scr.key) || sel.includes(scr.name);
+    }
+
+    function selectMonitor(scr) {
+      const cfg = curState.config;
+      const screens = curState.screens || [];
+      let curSel = (cfg.selectedScreens || []).slice();
+      if (!curSel.length) {
+        const prim = screens.find((s) => s.isPrimary);
+        if (prim) curSel = [prim.key];
+      }
+
+      if (!multiMode) {
+        patch({ selectedScreens: [scr.key], visible: true });
+        return;
+      }
+
+      const has = curSel.includes(scr.key) || curSel.includes(scr.name);
+      if (has) {
+        curSel = curSel.filter((k) => k !== scr.key && k !== scr.name);
+        if (!curSel.length) return;
+      } else {
+        curSel.push(scr.key);
+      }
+      patch({ selectedScreens: curSel, visible: true });
+    }
+
+    function renderMonitors(screens, cfg, dict) {
+      const stage = document.getElementById("monitor-stage");
+      const pills = document.getElementById("monitor-pills");
+      stage.innerHTML = "";
+      pills.innerHTML = "";
+      if (!screens || !screens.length) return;
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const s of screens) {
+        minX = Math.min(minX, s.x);
+        maxX = Math.max(maxX, s.x + s.w);
+        minY = Math.min(minY, s.y);
+        maxY = Math.max(maxY, s.y + s.h);
+      }
+      const totalW = Math.max(1, maxX - minX);
+      const totalH = Math.max(1, maxY - minY);
+      const pad = 14;
+      const stageW = stage.clientWidth || 560;
+      const stageH = stage.clientHeight || 162;
+      const scale = Math.min((stageW - pad * 2) / totalW, (stageH - pad * 2) / totalH);
+      const drawW = totalW * scale;
+      const drawH = totalH * scale;
+      const offsetX = (stageW - drawW) / 2;
+      const offsetY = (stageH - drawH) / 2;
+
+      const isTop = cfg.position === "topBelowMenuBar";
+
+      screens.forEach((s, idx) => {
+        const active = isScreenSelected(s, cfg);
+        const left = offsetX + (s.x - minX) * scale;
+        const top = offsetY + (maxY - (s.y + s.h)) * scale;
+        const width = Math.max(36, s.w * scale - 3);
+        const height = Math.max(26, s.h * scale - 3);
+
+        const box = document.createElement("div");
+        box.className = `mon-box ${active ? "active" : ""} ${isTop ? "pos-top" : "pos-bottom"}`;
+        box.style.left = `${left.toFixed(1)}px`;
+        box.style.top = `${top.toFixed(1)}px`;
+        box.style.width = `${width.toFixed(1)}px`;
+        box.style.height = `${height.toFixed(1)}px`;
+        box.innerHTML = `
+          <div class="mon-ticker-preview"></div>
+          <div class="mon-name">${idx + 1}. ${escapeHtml(s.name)}</div>
+          <div class="mon-dim">${escapeHtml(s.w)}×${escapeHtml(s.h)}${s.isPrimary ? escapeHtml(dict.primaryTag) : ""}</div>
+          ${active ? `<div class="mon-badge">${escapeHtml(dict.activeBadge)}</div>` : ""}
+        `;
+        box.addEventListener("click", () => selectMonitor(s));
+        stage.appendChild(box);
+
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = `btn small ${active ? "active" : ""}`;
+        pill.textContent = String(idx + 1) + ". " + String(s.name || "");
+        pill.addEventListener("click", () => selectMonitor(s));
+        pills.appendChild(pill);
+      });
+
+      if (screens.length > 1) {
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        const allActive = screens.every((s) => isScreenSelected(s, cfg));
+        allBtn.className = `btn small ${allActive ? "active" : ""}`;
+        allBtn.textContent = dict.allDisplays(screens.length);
+        allBtn.addEventListener("click", () => {
+          multiMode = true;
+          patch({ selectedScreens: screens.map((s) => s.key), visible: true });
+        });
+        pills.appendChild(allBtn);
+      }
+
+      const selCount = screens.filter((s) => isScreenSelected(s, cfg)).length;
+      if (selCount > 1) multiMode = true;
+      document.getElementById("mode-single").classList.toggle("active", !multiMode);
+      document.getElementById("mode-multi").classList.toggle("active", multiMode);
+      document.getElementById("mon-hint").textContent = multiMode
+        ? dict.hintMulti(selCount)
+        : dict.hintSingle(selCount);
+    }
+
+    function render(data) {
+      curState = data;
+      const cfg = data.config;
+      const dict = activeCopy(cfg);
+
+      document.getElementById("t-mon-title").textContent = dict.monTitle;
+      document.getElementById("mode-single").textContent = dict.modeSingle;
+      document.getElementById("mode-multi").textContent = dict.modeMulti;
+      document.getElementById("t-layout-title").textContent = dict.layoutTitle;
+      document.getElementById("t-layout-sub").textContent = dict.layoutSub;
+      document.getElementById("t-pos-label").textContent = dict.posLabel;
+      document.getElementById("t-size-label").textContent = dict.sizeLabel;
+      document.getElementById("t-speed-label").textContent = dict.speedLabel;
+      document.getElementById("t-opacity-label").textContent = dict.opacityLabel;
+      document.getElementById("t-lang-label").textContent = dict.langLabel;
+      document.getElementById("t-opts-label").textContent = dict.optsLabel;
+      document.getElementById("t-theme-title").textContent = dict.themeTitle;
+      document.getElementById("t-src-title").textContent = dict.srcTitle;
+      document.getElementById("refresh-btn").textContent = dict.refreshBtn;
+      document.getElementById("t-shortcuts").innerHTML = dict.shortcuts;
+      document.getElementById("t-autosave").textContent = dict.autosave;
+
+      renderMonitors(data.screens, cfg, dict);
+
+      const posSeg = document.getElementById("pos-seg");
+      posSeg.innerHTML = "";
+      dict.positions.forEach((p) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn small ${cfg.position === p.id ? "active" : ""}`;
+        b.textContent = p.label;
+        b.addEventListener("click", () => patch({ position: p.id }));
+        posSeg.appendChild(b);
+      });
+
+      const sizeSeg = document.getElementById("size-seg");
+      sizeSeg.innerHTML = "";
+      dict.sizes.forEach((sz) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn small ${cfg.heightPreset === sz.id ? "active" : ""}`;
+        b.textContent = sz.label;
+        b.addEventListener("click", () => patch({ heightPreset: sz.id }));
+        sizeSeg.appendChild(b);
+      });
+
+      const sr = document.getElementById("speed-range");
+      sr.value = cfg.speed;
+      document.getElementById("speed-val").textContent = Number(cfg.speed).toFixed(1) + "x";
+
+      const or = document.getElementById("opacity-range");
+      or.value = cfg.opacity;
+      document.getElementById("opacity-val").textContent = Math.round(cfg.opacity * 100) + "%";
+
+      const langSeg = document.getElementById("lang-seg");
+      langSeg.innerHTML = "";
+      dict.langs.forEach((lg) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn small ${cfg.language === lg.id ? "active" : ""}`;
+        b.textContent = lg.label;
+        b.addEventListener("click", () => patch({ language: lg.id }));
+        langSeg.appendChild(b);
+      });
+
+      const togSeg = document.getElementById("toggles-seg");
+      togSeg.innerHTML = "";
+      const transStatus = cfg.translationStatus || "checking";
+      const transSupported = transStatus !== "unsupported_os" && transStatus !== "unavailable";
+      [
+        { key: "reasoningMode",      label: dict.toggles.reasoningMode,      val: cfg.reasoningMode !== false, disabled: false },
+        { key: "translateReasoning", label: dict.toggles.translateReasoning, val: !!cfg.translateReasoning,     disabled: !transSupported },
+        { key: "inset",              label: dict.toggles.inset,              val: cfg.inset,                    disabled: false },
+        { key: "blindMode",          label: dict.toggles.blindMode,          val: cfg.blindMode,                disabled: false },
+        { key: "clickThrough",       label: dict.toggles.clickThrough,       val: cfg.clickThrough,             disabled: false },
+        { key: "launchAtLogin",      label: dict.toggles.launchAtLogin,      val: cfg.launchAtLogin,            disabled: false }
+      ].forEach((t) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `btn small ${t.val ? "active" : ""}`;
+        b.textContent = t.label;
+        if (t.disabled) {
+          b.disabled = true;
+          b.style.opacity = "0.45";
+          b.style.cursor = "not-allowed";
+        } else {
+          b.addEventListener("click", () => patch({ [t.key]: !t.val }));
+        }
+        togSeg.appendChild(b);
+      });
+
+      const transRow = document.getElementById("trans-row");
+      const transBar = document.getElementById("trans-status-bar");
+      document.getElementById("t-trans-label").textContent = dict.transLabel;
+      const showTransRow = cfg.translateReasoning || transStatus === "downloading" || (lang === "ko" && transStatus === "needs_download");
+      transRow.style.display = showTransRow ? "flex" : "none";
+      transBar.innerHTML = "";
+      if (showTransRow) {
+        const note = document.createElement("span");
+        note.style.fontSize = "11.5px";
+        note.style.color = transStatus === "installed" ? "#4ade80" : "#fbbf24";
+        note.textContent = (dict.transStatus && dict.transStatus[transStatus]) || "";
+        transBar.appendChild(note);
+        if (transStatus === "needs_download") {
+          const dl = document.createElement("button");
+          dl.type = "button";
+          dl.className = "btn small active";
+          dl.textContent = dict.transDownloadBtn;
+          dl.addEventListener("click", () => post({ cmd: "downloadTranslationPack" }));
+          transBar.appendChild(dl);
+        }
+      }
+
+      const tg = document.getElementById("theme-grid");
+      tg.innerHTML = "";
+      dict.themes.forEach((th) => {
+        const card = document.createElement("div");
+        card.className = `theme-card ${cfg.theme === th.id ? "active" : ""}`;
+        card.innerHTML = `<div class="theme-title">${escapeHtml(th.title)}</div><div class="theme-desc">${escapeHtml(th.desc)}</div>`;
+        card.addEventListener("click", () => patch({ theme: th.id }));
+        tg.appendChild(card);
+      });
+
+      const sc = document.getElementById("source-chips");
+      sc.innerHTML = "";
+      const enabled = cfg.enabledSources || [];
+      dict.sources.forEach((src) => {
+        const on = enabled.includes(src.id);
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `chip ${on ? "active" : ""}`;
+        chip.innerHTML = `<span class="dot"></span><span>${escapeHtml(src.label)}</span>`;
+        chip.addEventListener("click", () => {
+          let next = enabled.slice();
+          if (on) {
+            if (next.length <= 1) return;
+            next = next.filter((x) => x !== src.id);
+          } else {
+            next.push(src.id);
+          }
+          patch({ enabledSources: next });
+        });
+        sc.appendChild(chip);
+      });
+    }
+
+    document.getElementById("mode-single").addEventListener("click", () => {
+      multiMode = false;
+      if (curState) {
+        const firstActive = (curState.screens || []).find((s) => isScreenSelected(s, curState.config));
+        if (firstActive) patch({ selectedScreens: [firstActive.key] });
+      }
+    });
+    document.getElementById("mode-multi").addEventListener("click", () => {
+      multiMode = true;
+      if (curState) renderMonitors(curState.screens, curState.config, activeCopy(curState.config));
+    });
+
+    document.getElementById("speed-range").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      document.getElementById("speed-val").textContent = v.toFixed(1) + "x";
+      patch({ speed: v });
+    });
+
+    document.getElementById("opacity-range").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      document.getElementById("opacity-val").textContent = Math.round(v * 100) + "%";
+      patch({ opacity: v });
+    });
+
+    document.getElementById("refresh-btn").addEventListener("click", () => {
+      post({ cmd: "refreshFeed" });
+    });
+
+    window.TickerSettings = { render };
+    post({ cmd: "ready" });
+  </script>
+</body>
+</html>

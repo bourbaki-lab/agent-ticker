@@ -1,0 +1,1978 @@
+#!/usr/bin/env python3
+"""
+AgentTicker Local Collector & Privacy-First Headline Summarizer.
+Collects live status from Antigravity, Claude Code, Codex, local macOS system metrics,
+and an optional custom push/webhook feed (~/.agent-ticker/custom.json), applies strict
+secret/path redaction, and emits concise single-line news-ticker headlines.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+import uuid
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+HOME = Path.home()
+STATE_DIR = HOME / ".agent-ticker"
+CUSTOM_FEED_PATH = STATE_DIR / "custom.json"
+QUOTA_CACHE_PATH = STATE_DIR / "quota-cache.json"
+CLAUDE_PASSIVE_QUOTA_PATH = STATE_DIR / "claude-quota.json"
+AGY_QUOTA_TTL = 300.0
+CLAUDE_QUOTA_TTL = 900.0
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+MAX_AGE_SECONDS = 6 * 3600
+ACTIVE_WINDOW_SECONDS = 110
+RECENT_DONE_SECONDS = 35 * 60
+
+# ---------- Bilingual Strings (EN / KO) ----------
+
+_I18N: Dict[str, Dict[str, str]] = {
+    "en": {
+        "just_now": "just now",
+        "min_ago": "{n}m ago",
+        "hr_ago": "{n}h ago",
+        "phase_edit": "Editing files",
+        "phase_cmd": "Running command",
+        "phase_read": "Analyzing code",
+        "phase_web": "Web lookup",
+        "phase_subagent": "Subagent",
+        "phase_work": "Working",
+        "phase_reason": "Reasoning",
+        "phase_reply": "Wrapping up",
+        "thinking": "Thinking",
+        "running": "Running",
+        "aborted": "Aborted",
+        "work_done": "Task completed",
+        "work_progress": "In progress",
+        "agy_fallback": "Agent session",
+        "claude_fallback": "Claude session",
+        "codex_fallback": "Codex session",
+        "session_active": "Session #{n} active",
+        "session_thinking": "Session #{n} reasoning",
+        "session_done": "Session #{n} done",
+        "session_idle": "Session #{n} idle",
+        "claude_active": "Claude #{n} active",
+        "claude_thinking": "Claude #{n} reasoning",
+        "claude_done": "Claude #{n} done",
+        "claude_idle": "Claude #{n} idle",
+        "codex_active": "Codex worker #{n} active",
+        "codex_thinking": "Codex worker #{n} reasoning",
+        "codex_multi_active": "Codex {w} workers active",
+        "codex_multi_thinking": "Codex {w} workers reasoning",
+        "codex_aborted": "Codex worker #{n} aborted",
+        "codex_done": "Codex worker #{n} done",
+        "codex_idle": "Codex worker #{n} idle",
+        "custom_meta": "Custom feed",
+        "custom_blind": "Custom feed #{n}",
+        "standby_title": "Monitoring AI agents & local Mac metrics",
+        "standby_blind": "SYSTEM STANDBY · ALL QUIET",
+        "mac_host": "macOS",
+        "quota_meta": "Remaining",
+        "quota_low": "Low quota!",
+    },
+    "ko": {
+        "just_now": "방금",
+        "min_ago": "{n}분 전",
+        "hr_ago": "{n}시간 전",
+        "phase_edit": "파일 편집",
+        "phase_cmd": "명령 실행",
+        "phase_read": "코드 분석",
+        "phase_web": "웹 조회",
+        "phase_subagent": "서브에이전트",
+        "phase_work": "작업 진행",
+        "phase_reason": "추론 중",
+        "phase_reply": "응답 정리",
+        "thinking": "추론",
+        "running": "실행중",
+        "aborted": "중단",
+        "work_done": "작업 완료",
+        "work_progress": "작업 진행",
+        "agy_fallback": "작업 세션",
+        "claude_fallback": "클로드 작업 세션",
+        "codex_fallback": "코덱스 작업 세션",
+        "session_active": "세션 #{n} 작업 진행 중",
+        "session_thinking": "세션 #{n} 추론 진행 중",
+        "session_done": "세션 #{n} 최근 완료",
+        "session_idle": "세션 #{n} 대기",
+        "claude_active": "클로드 세션 #{n} 실행 중",
+        "claude_thinking": "클로드 세션 #{n} 추론 중",
+        "claude_done": "클로드 세션 #{n} 완료",
+        "claude_idle": "클로드 세션 #{n} 대기",
+        "codex_active": "코덱스 워커 #{n} 실행 중",
+        "codex_thinking": "코덱스 워커 #{n} 추론 중",
+        "codex_multi_active": "코덱스 워커 {w}건 실행 중",
+        "codex_multi_thinking": "코덱스 워커 {w}건 추론 중",
+        "codex_aborted": "코덱스 워커 #{n} 중단",
+        "codex_done": "코덱스 워커 #{n} 완료",
+        "codex_idle": "코덱스 워커 #{n} 대기",
+        "custom_meta": "사용자 피드",
+        "custom_blind": "외부 피드 #{n}",
+        "standby_title": "활성 AI 에이전트 및 Mac 리소스 모니터링 대기 중",
+        "standby_blind": "SYSTEM STANDBY · ALL QUIET",
+        "mac_host": "macOS",
+        "quota_meta": "잔여 한도",
+        "quota_low": "한도 주의!",
+    },
+}
+
+
+def _t(lang: str, key: str, **kwargs: Any) -> str:
+    table = _I18N.get("ko" if lang == "ko" else "en", _I18N["en"])
+    tmpl = table.get(key, _I18N["en"].get(key, key))
+    return tmpl.format(**kwargs) if kwargs else tmpl
+
+
+def _normalize_lang(lang: Optional[str]) -> str:
+    if lang and lang.lower().startswith("ko"):
+        return "ko"
+    return "en"
+
+
+# ---------- Privacy Firewall & Headline Compression ----------
+
+_PATH_PATTERNS = [
+    re.compile(r"(?:/(?:Users|Volumes|private|var|tmp|opt|etc|Applications|Library)(?:/[^\n\"'`,;)]*?\.[A-Za-z0-9]{1,8}))"),
+    re.compile(r"(?:/(?:Users|Volumes|private|var|tmp|opt|etc|Applications|Library)(?:/[^\s/\"'`,;)]+(?:\s+[^\s/\"'`,;)]+){0,2})*/[^\s\"'`,;)]+)"),
+    re.compile(r"(?:/(?:Users|Volumes|private|var|tmp|opt|etc|Applications|Library)/[^\s\"'`,;)]+)"),
+    re.compile(r"(?:~/[^\s\"'`,;)]+)"),
+    re.compile(r"(?:[A-Za-z]:\\[^\s\"'`,;)]+)"),
+]
+
+_SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*KEY-----", re.IGNORECASE),
+    re.compile(r"\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{12,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{12,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]+)?\b"),
+    re.compile(r"\b(?:Authorization\s*:\s*)?Bearer\s+[A-Za-z0-9._\-]{8,}\b", re.IGNORECASE),
+    re.compile(r"\b[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|AUTH)[A-Z0-9_]*\s*[:=]\s*\S+", re.IGNORECASE),
+    re.compile(r"\b\d{6}-[1-4]\d{6}\b"),
+    re.compile(r"\b[A-Fa-f0-9]{28,}\b"),
+    re.compile(r"\b[A-Za-z0-9+/]{36,}={0,2}\b"),
+]
+
+_PII_AND_NOISE_PATTERNS = [
+    re.compile(r"```[\s\S]*?```"),
+    re.compile(r"`[^`]{24,}`"),
+    re.compile(r"https?://\S+"),
+    re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
+    re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"),
+    re.compile(r"\b01[016789]-?\d{3,4}-?\d{4}\b"),
+    re.compile(r"</?[A-Za-z_][A-Za-z0-9_\-]*[^>]*>"),
+    re.compile(r"\[Image:[^\]]*\]"),
+    re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE),
+]
+
+_LEADING_FLUFF = re.compile(
+    r"^(?:\[[^\]]{1,24}\]\s*|#+\s*|[-*•]\s*|안녕(?:하세요)?[.!?\s]*|저기\s*|혹시\s*|그냥\s*|일단\s*|지금\s*)"
+)
+
+_BASE_JUNK_WORKSPACE_NAMES = {
+    "", "users", "tmp", "private", "library", "application support",
+    "claude", "scratch", "scratch-workspaces", "desktop", "downloads", "documents",
+}
+
+
+def _junk_workspace_names() -> set[str]:
+    names = set(_BASE_JUNK_WORKSPACE_NAMES)
+    for dynamic in (Path.home().name, os.environ.get("USER", ""), os.environ.get("LOGNAME", "")):
+        if dynamic:
+            names.add(dynamic.lower())
+    return names
+
+
+def redact_and_compress(text: str, max_chars: int = 28) -> str:
+    """Strictly redact secrets, paths, URLs, PII, code blobs, and compress to a crisp 1-line headline."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFC", str(text))
+    s = s.replace("\u2028", " ").replace("\u2029", " ")
+    for pat in _PATH_PATTERNS:
+        s = pat.sub(" ", s)
+    for pat in _SECRET_PATTERNS:
+        s = pat.sub("", s)
+    for pat in _PII_AND_NOISE_PATTERNS:
+        s = pat.sub(" ", s)
+    s = re.sub(r"\(\s*\)|\[\s*\]", "", s)
+    s = re.sub(r"[<>]", " ", s)
+
+    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    chosen = ""
+    for ln in lines:
+        cleaned = re.sub(r"[`*_~#>{}\[\]|\\\"']", " ", ln)
+        cleaned = re.sub(r"\(\s*\)", "", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:;-—/")
+        cleaned = _LEADING_FLUFF.sub("", cleaned).strip()
+        if len(cleaned) >= 2:
+            chosen = cleaned
+            break
+
+    if not chosen:
+        return ""
+
+    if len(chosen) > max_chars:
+        min_snap = max(8, int(max_chars * 0.55))
+        for sep in ["? ", "! ", ". ", " — ", " - ", " / ", " · ", ", "]:
+            idx = chosen.rfind(sep, 0, max_chars)
+            if min_snap <= idx <= max_chars:
+                chosen = chosen[:idx].strip()
+                break
+
+    if len(chosen) > max_chars:
+        cut = chosen[: max_chars - 1].rstrip()
+        if " " in cut and len(cut) - cut.rfind(" ") <= 8 and cut[-1].isascii() and chosen[max_chars - 1].isascii():
+            cut = cut[: cut.rfind(" ")].rstrip()
+        chosen = cut + "…"
+
+    return chosen
+
+
+REASONING_SNIPPET_MAX = 96
+REASONING_HEADLINE_MAX = 112
+REASONING_TOOL_MAX = 72
+
+_REASONING_FILLER_RE = re.compile(
+    r"^(?:(?:oh|whoa|aha|hmm+|okay|ok|alright|sure|well|wait|now|so|yes|good|great|let me|let's see|"
+    r"좋아|음+|잠깐|일단|자|네|알겠습니다)[,.\s!—\-:]*)+",
+    re.IGNORECASE,
+)
+
+
+_DANGLING_PREPOSITIONS = {"with", "from", "for", "in", "on", "at", "to", "of", "by", "into", "using", "the", "a", "an"}
+
+
+def extract_reasoning_snippet(text: str, max_chars: int = REASONING_SNIPPET_MAX) -> str:
+    """Extract a privacy-redacted, informative single-line reasoning thought from thinking/summary/assistant text."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFC", str(text))
+    s = s.replace("\u2028", " ").replace("\u2029", " ")
+    for pat in _PATH_PATTERNS:
+        s = pat.sub(" ", s)
+    for pat in _SECRET_PATTERNS:
+        s = pat.sub("", s)
+    for pat in _PII_AND_NOISE_PATTERNS:
+        s = pat.sub(" ", s)
+    s = re.sub(r"\(\s*\)|\[\s*\]", "", s)
+
+    # Prefer bold summary heading (**...**) often emitted by reasoning summaries / structured progress notes
+    bold_matches = re.findall(r"\*\*([^*]{10,110})\*\*", s)
+    for bm in reversed(bold_matches):
+        cand = redact_and_compress(_REASONING_FILLER_RE.sub("", bm).strip(), max_chars)
+        if len(cand) >= 10:
+            return cand
+
+    # Otherwise inspect non-empty lines/sentences and join consecutive substantive clauses up to max_chars
+    s = re.sub(r"[<>]", " ", s)
+    candidates: List[str] = []
+    for raw_ln in s.splitlines():
+        ln = re.sub(r"^[#>*\-•\d.)\s]+", "", raw_ln).strip()
+        if not ln:
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", ln)
+        for p in parts:
+            cleaned = re.sub(r"[`*_~#>{}\[\]|\\\"']", " ", p)
+            cleaned = re.sub(r"\(\s*\)", "", cleaned)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" .,:;-—/")
+            cleaned = _REASONING_FILLER_RE.sub("", cleaned).strip(" .,:;-—/")
+            words = cleaned.split()
+            # Skip hollow redacted fragments like "check with" or "open from"
+            if len(cleaned) < 8:
+                continue
+            if words and words[-1].lower() in _DANGLING_PREPOSITIONS and len(cleaned) < 18:
+                continue
+            candidates.append(cleaned)
+        if len(candidates) >= 8:
+            break
+
+    if not candidates:
+        return ""
+
+    combined = candidates[0]
+    for nxt in candidates[1:]:
+        if len(combined) >= max_chars - 12:
+            break
+        sep = " " if combined[-1] in ".!?" else ". "
+        joined = f"{combined}{sep}{nxt}"
+        if len(joined) <= max_chars:
+            combined = joined
+        else:
+            if max_chars - len(combined) >= 24:
+                combined = joined
+            break
+
+    return redact_and_compress(combined, max_chars)
+
+
+def _format_reasoning_headline(prefix: str, thought: str, max_chars: int = REASONING_HEADLINE_MAX) -> str:
+    thought_clean = redact_and_compress(thought, max_chars)
+    if not thought_clean:
+        return redact_and_compress(prefix, max_chars)
+    p = redact_and_compress(prefix, 16) if prefix else ""
+    if not p or p.lower() in thought_clean.lower():
+        return thought_clean
+    avail = max(24, max_chars - len(p) - 3)
+    body = redact_and_compress(thought_clean, avail)
+    return f"{p} ▸ {body}"
+
+
+def clean_workspace_name(cwd: Optional[str]) -> str:
+    if not cwd:
+        return ""
+    p = cwd.rstrip("/")
+    base = unicodedata.normalize("NFC", os.path.basename(p))
+    low = base.lower()
+    if low in _junk_workspace_names():
+        return ""
+    if re.match(r"^[0-9a-f\-]{16,}$", low):
+        return ""
+    if low.startswith("scratch-"):
+        return ""
+    if len(base) > 20:
+        base = base[:19] + "…"
+    return base
+
+
+TERMINAL_FALLBACKS: List[str] = [
+    "Ghostty",
+    "cmux",
+    "iTerm",
+    "Warp",
+    "WezTerm",
+    "Alacritty",
+    "Kitty",
+    "Terminal",
+]
+
+
+def _resolve_agent_root(env_key: str, default_subpath: Tuple[str, ...]) -> Path:
+    """Respect standard agent env vars in production while keeping patched HOME isolated in tests."""
+    if HOME != Path.home():
+        return HOME.joinpath(*default_subpath)
+    custom = os.environ.get(env_key, "").strip()
+    if custom:
+        return Path(custom).expanduser()
+    return HOME.joinpath(*default_subpath)
+
+
+def format_age(mtime: float, now: float, lang: str = "en") -> str:
+    diff = max(0, int(now - mtime))
+    if diff < 60:
+        return _t(lang, "just_now")
+    if diff < 3600:
+        return _t(lang, "min_ago", n=diff // 60)
+    return _t(lang, "hr_ago", n=diff // 3600)
+
+
+def format_age_blind(mtime: float, now: float) -> str:
+    diff = max(0, int(now - mtime))
+    if diff < 60:
+        return "NOW"
+    if diff < 3600:
+        return f"{diff // 60}m ago"
+    return f"{diff // 3600}h ago"
+
+
+def read_head_tail(path: str, head_bytes: int = 65536, tail_bytes: int = 98304) -> Tuple[List[str], List[str]]:
+    """Fast O(1) bounded file reader: reads only head and tail of large JSONL files."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size <= head_bytes + tail_bytes:
+                raw = f.read().decode("utf-8", errors="ignore")
+                lines = raw.splitlines()
+                return lines[:40], lines[-180:]
+            head_raw = f.read(head_bytes).decode("utf-8", errors="ignore")
+            f.seek(max(0, size - tail_bytes))
+            tail_raw = f.read(tail_bytes).decode("utf-8", errors="ignore")
+        head_lines = head_raw.splitlines()[:-1] if "\n" in head_raw else head_raw.splitlines()
+        tail_lines = tail_raw.splitlines()[1:] if "\n" in tail_raw else tail_raw.splitlines()
+        return head_lines, tail_lines
+    except OSError:
+        return [], []
+
+
+def _unquote_json_val(val: Any) -> Any:
+    if isinstance(val, str):
+        s = val.strip()
+        if (s.startswith('"') and s.endswith('"')) or (s.startswith("[") and s.endswith("]")) or (s.startswith("{") and s.endswith("}")):
+            try:
+                return json.loads(s)
+            except Exception:
+                return val
+    return val
+
+
+_CASUAL_SHORT_RE = re.compile(
+    r"^(?:ㅇ+|응+|어+|네+|예+|좋아|오케이|ok|yes|no|yep|sure|go|진행|고고|해줘|바꿔봐|확인|감사|고마워|thanks|thx)[.!?~\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_substantive_gist(text: str) -> bool:
+    if not text or len(text) < 5:
+        return False
+    if _CASUAL_SHORT_RE.match(text):
+        return False
+    if len(text) <= 8 and any(w in text for w in ("ㅇㅇ", "바꿔", "해줘", "진행", "확인", "좋아", "응")):
+        return False
+    return True
+
+
+def tool_name_to_phase(name: str, lang: str = "en") -> str:
+    n = (name or "").lower()
+    if any(k in n for k in ("edit", "write", "patch", "replace", "notebook")):
+        return _t(lang, "phase_edit")
+    if any(k in n for k in ("bash", "command", "exec", "shell", "terminal")):
+        return _t(lang, "phase_cmd")
+    if any(k in n for k in ("read", "grep", "glob", "search", "find", "list", "view")):
+        return _t(lang, "phase_read")
+    if any(k in n for k in ("web", "browser", "fetch")):
+        return _t(lang, "phase_web")
+    if any(k in n for k in ("subagent", "agent", "workflow", "swarm")):
+        return _t(lang, "phase_subagent")
+    return _t(lang, "phase_work")
+
+
+def _atomic_write_private_json(path: Path, obj: Any) -> None:
+    """Atomically write JSON with strict 0o600 permissions inside temp fd before os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    if path.is_symlink():
+        path.unlink(missing_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+# ---------- Source 1: Antigravity (Desktop App + agy CLI) ----------
+
+def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = True) -> List[Dict[str, Any]]:
+    app_brain = _resolve_agent_root("ANTIGRAVITY_APP_DATA_DIR", (".gemini", "antigravity")) / "brain"
+    cli_brain = _resolve_agent_root("ANTIGRAVITY_CLI_DATA_DIR", (".gemini", "antigravity-cli")) / "brain"
+
+    brain_roots: List[Tuple[str, Path]] = []
+    seen_roots: set[Path] = set()
+    for surface, root in (("desktop", app_brain), ("cli", cli_brain)):
+        if not root.is_dir():
+            continue
+        try:
+            resolved = root.resolve()
+        except OSError:
+            resolved = root
+        if resolved in seen_roots:
+            continue
+        seen_roots.add(resolved)
+        brain_roots.append((surface, root))
+
+    if not brain_roots:
+        return []
+
+    candidates: List[Tuple[float, str, Path, Path]] = []
+    for surface, brain_root in brain_roots:
+        try:
+            for entry in os.scandir(brain_root):
+                if not entry.is_dir() or entry.name == "tempmediaStorage" or entry.name.startswith("."):
+                    continue
+                tpath = Path(entry.path) / ".system_generated" / "logs" / "transcript.jsonl"
+                if not tpath.is_file():
+                    continue
+                try:
+                    mt = tpath.stat().st_mtime
+                except OSError:
+                    continue
+                if now - mt <= MAX_AGE_SECONDS:
+                    candidates.append((mt, surface, Path(entry.path), tpath))
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    deduped: List[Tuple[float, str, Path, Path]] = []
+    seen_conv_ids: set[str] = set()
+    for cand in candidates:
+        cid = cand[2].name
+        if cid in seen_conv_ids:
+            continue
+        seen_conv_ids.add(cid)
+        deduped.append(cand)
+
+    items: List[Dict[str, Any]] = []
+
+    for idx, (mt, surface, conv_dir, tpath) in enumerate(deduped[:4]):
+        head_lines, tail_lines = read_head_tail(str(tpath))
+        headline = ""
+        focus_title = ""
+        active_step = ""
+        last_tool = ""
+        last_tool_summary = ""
+        last_thinking = ""
+        last_type = ""
+        last_has_tool_call = False
+        user_gist = ""
+
+        for ln in head_lines:
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(o, dict):
+                continue
+            if o.get("type") == "USER_INPUT" and not user_gist:
+                content = o.get("content", "")
+                if isinstance(content, str):
+                    g = redact_and_compress(content, 24)
+                    if _is_substantive_gist(g):
+                        user_gist = g
+
+        for ln in tail_lines:
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(o, dict):
+                continue
+            t = o.get("type", "")
+            last_type = t if isinstance(t, str) else ""
+            if t == "USER_INPUT":
+                c = o.get("content", "")
+                if isinstance(c, str):
+                    g = redact_and_compress(c, 24)
+                    if _is_substantive_gist(g) and not user_gist:
+                        user_gist = g
+            elif t == "PLANNER_RESPONSE":
+                th = o.get("thinking")
+                if isinstance(th, str) and th.strip():
+                    snip = extract_reasoning_snippet(th, REASONING_SNIPPET_MAX)
+                    if snip:
+                        last_thinking = snip
+                tcs = o.get("tool_calls") or []
+                if not isinstance(tcs, list):
+                    tcs = []
+                last_has_tool_call = bool(tcs)
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("name") or tc.get("tool_name") or ""
+                    args = _unquote_json_val(tc.get("arguments") or tc.get("args") or {})
+                    if fn == "update_focus" and isinstance(args, dict) and args.get("focus"):
+                        fv = _unquote_json_val(args["focus"])
+                        focus_title = redact_and_compress(str(fv), REASONING_TOOL_MAX)
+                    elif fn == "update_steps" and isinstance(args, dict) and args.get("steps"):
+                        steps_val = _unquote_json_val(args["steps"])
+                        if isinstance(steps_val, list):
+                            cur = ""
+                            last_done = ""
+                            for st in steps_val:
+                                if isinstance(st, dict) and st.get("title"):
+                                    if st.get("status") == "in_progress":
+                                        cur = redact_and_compress(str(st["title"]), 26)
+                                    elif st.get("status") == "done":
+                                        last_done = redact_and_compress(str(st["title"]), 26)
+                            if cur or last_done:
+                                active_step = cur or last_done
+                    elif fn and fn not in ("update_focus", "update_steps"):
+                        last_tool = tool_name_to_phase(str(fn), lang)
+                        if isinstance(args, dict) and args.get("toolSummary"):
+                            ts_val = _unquote_json_val(args["toolSummary"])
+                            ts_clean = redact_and_compress(str(ts_val), REASONING_TOOL_MAX)
+                            if ts_clean:
+                                last_tool_summary = ts_clean
+
+        if not active_step and not focus_title:
+            task_md = conv_dir / "task.md"
+            if task_md.is_file():
+                try:
+                    first = task_md.read_text(errors="ignore").splitlines()[:5]
+                    for fl in first:
+                        if fl.strip().startswith("#"):
+                            headline = redact_and_compress(fl, 26)
+                            break
+                except OSError:
+                    pass
+        if not active_step and not focus_title and not headline and not user_gist:
+            for mf in sorted(conv_dir.glob("*.metadata.json")):
+                try:
+                    mo = json.loads(mf.read_text(errors="ignore"))
+                    if isinstance(mo, dict) and mo.get("Summary"):
+                        headline = redact_and_compress(str(mo["Summary"]), 26)
+                        if headline:
+                            break
+                except Exception:
+                    continue
+
+        base_headline = active_step or focus_title or headline or user_gist or _t(lang, "agy_fallback")
+        is_running = (now - mt <= ACTIVE_WINDOW_SECONDS) and (last_has_tool_call or last_type != "PLANNER_RESPONSE")
+        is_recent_done = (not is_running) and (now - mt <= RECENT_DONE_SECONDS)
+        is_reasoning = False
+
+        if is_running:
+            state, tone = "RUN", "cyan"
+            thought = last_thinking or focus_title or last_tool_summary
+            if reasoning_mode and thought:
+                is_reasoning = True
+                icon = "💭"
+                display_title = _format_reasoning_headline("", thought, REASONING_HEADLINE_MAX)
+                meta = last_tool or _t(lang, "thinking")
+                blind_title = _t(lang, "session_thinking", n=len(items) + 1)
+                blind_meta = "THINKING"
+            else:
+                icon = "●"
+                display_title = redact_and_compress(base_headline, 28)
+                meta = last_tool or _t(lang, "running")
+                blind_title = _t(lang, "session_active", n=len(items) + 1)
+                blind_meta = "ACTIVE"
+        elif is_recent_done:
+            state, tone, icon = "DONE", "green", "✓"
+            display_title = redact_and_compress(base_headline, 28)
+            meta = format_age(mt, now, lang)
+            blind_title = _t(lang, "session_done", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+        else:
+            if len(items) >= 1:
+                continue
+            state, tone, icon = "IDLE", "amber", "◌"
+            display_title = redact_and_compress(base_headline, 28)
+            meta = format_age(mt, now, lang)
+            blind_title = _t(lang, "session_idle", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+
+        conv_uuid = conv_dir.name if _UUID_RE.match(conv_dir.name) else ""
+        is_cli = surface == "cli"
+        action_obj = {
+            "type": "session" if conv_uuid else "app",
+            "provider": "antigravity-cli" if is_cli else "antigravity",
+            "surface": surface,
+            "sessionId": conv_uuid,
+            "target": TERMINAL_FALLBACKS[0] if is_cli else "Antigravity",
+            "windowHint": redact_and_compress(base_headline, 20),
+            "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else [],
+        }
+        items.append({
+            "id": f"agy-cli-{conv_dir.name[:8]}" if is_cli else f"agy-{conv_dir.name[:8]}",
+            "source": "antigravity",
+            "tag": "AGY CLI" if is_cli else "AGY",
+            "state": state,
+            "tone": tone,
+            "icon": icon,
+            "reasoning": is_reasoning,
+            "title": display_title,
+            "meta": meta,
+            "blindTitle": blind_title,
+            "blindMeta": blind_meta,
+            "action": action_obj,
+            "priority": 100 if state == "RUN" else 60,
+            "ts": mt,
+        })
+
+    return items
+
+
+# ---------- Source 2: Claude Code ----------
+
+def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) -> List[Dict[str, Any]]:
+    roots: List[Path] = []
+    primary_root = _resolve_agent_root("CLAUDE_CONFIG_DIR", (".claude",)) / "projects"
+    roots.append(primary_root)
+    default_root = HOME / ".claude" / "projects"
+    if default_root != primary_root:
+        roots.append(default_root)
+    alt_accounts = HOME / ".claude-accounts"
+    if alt_accounts.is_dir():
+        for p in alt_accounts.glob("*/projects"):
+            if p.is_dir() and p not in roots:
+                roots.append(p)
+
+    candidates: List[Tuple[float, Path]] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for proj in os.scandir(root):
+                if not proj.is_dir():
+                    continue
+                try:
+                    for f in os.scandir(proj.path):
+                        if not f.is_file() or not f.name.endswith(".jsonl"):
+                            continue
+                        st = f.stat()
+                        if now - st.st_mtime <= MAX_AGE_SECONDS:
+                            candidates.append((st.st_mtime, Path(f.path)))
+                except OSError:
+                    continue
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    items: List[Dict[str, Any]] = []
+    seen_titles = set()
+
+    for mt, path in candidates[:6]:
+        head_lines, tail_lines = read_head_tail(str(path))
+        custom_title = ""
+        cwd = ""
+        entrypoint = ""
+        last_tool = ""
+        last_tool_desc = ""
+        last_thinking = ""
+        last_midturn_text = ""
+        last_event_type = ""
+        assistant_stop = False
+
+        for ln in head_lines:
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(o, dict):
+                continue
+            if not cwd and isinstance(o.get("cwd"), str):
+                cwd = o["cwd"]
+            if not entrypoint and isinstance(o.get("entrypoint"), str):
+                entrypoint = o["entrypoint"]
+            if o.get("type") == "custom-title" and o.get("customTitle"):
+                custom_title = str(o["customTitle"])
+
+        for ln in tail_lines:
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(o, dict):
+                continue
+            t = o.get("type", "")
+            if t in ("user", "assistant", "call-started", "tools-used", "system", "custom-title", "last-prompt"):
+                last_event_type = t
+            if not cwd and isinstance(o.get("cwd"), str):
+                cwd = o["cwd"]
+            if not entrypoint and isinstance(o.get("entrypoint"), str):
+                entrypoint = o["entrypoint"]
+            if t == "custom-title" and o.get("customTitle"):
+                custom_title = str(o["customTitle"])
+            elif t == "assistant":
+                msg = o.get("message") or {}
+                if isinstance(msg, dict):
+                    stop_r = msg.get("stop_reason")
+                    assistant_stop = stop_r == "end_turn"
+                    for blk in (msg.get("content") or []):
+                        if not isinstance(blk, dict):
+                            continue
+                        bt = blk.get("type")
+                        if bt == "thinking":
+                            th = blk.get("thinking")
+                            if isinstance(th, str) and th.strip():
+                                snip = extract_reasoning_snippet(th, REASONING_SNIPPET_MAX)
+                                if snip:
+                                    last_thinking = snip
+                        elif bt == "text":
+                            tx = blk.get("text")
+                            if isinstance(tx, str) and tx.strip():
+                                snip = extract_reasoning_snippet(tx, REASONING_SNIPPET_MAX)
+                                if snip:
+                                    last_midturn_text = snip
+                        elif bt == "tool_use":
+                            tname = str(blk.get("name", ""))
+                            last_tool = tool_name_to_phase(tname, lang)
+                            assistant_stop = False
+                            inp = blk.get("input")
+                            if isinstance(inp, dict):
+                                desc = inp.get("description")
+                                if isinstance(desc, str) and desc.strip():
+                                    dc = redact_and_compress(desc, REASONING_TOOL_MAX)
+                                    if dc:
+                                        last_tool_desc = dc
+                                elif isinstance(inp.get("file_path"), str) and inp["file_path"]:
+                                    bn = unicodedata.normalize("NFC", os.path.basename(inp["file_path"]))
+                                    if bn and len(bn) <= 24:
+                                        last_tool_desc = f"{bn} · {last_tool}"
+
+        ws = clean_workspace_name(cwd)
+        title_clean = redact_and_compress(custom_title, 26)
+        if not title_clean:
+            if ws:
+                title_clean = f"{ws} · {last_tool or _t(lang, 'claude_fallback')}"
+            else:
+                title_clean = last_tool or _t(lang, "claude_fallback")
+        elif ws and ws.lower() not in title_clean.lower() and len(title_clean) <= 18:
+            title_clean = f"{ws} · {title_clean}"
+
+        ep_low = entrypoint.lower()
+        is_cli = bool(ep_low) and ("desktop" not in ep_low) and ("cli" in ep_low)
+        surface = "cli" if is_cli else "desktop"
+
+        dedupe_key = f"{surface}:{title_clean.lower()}"
+        if dedupe_key in seen_titles:
+            continue
+        seen_titles.add(dedupe_key)
+
+        is_running = (now - mt <= ACTIVE_WINDOW_SECONDS) and (not assistant_stop or last_event_type in ("user", "call-started", "tools-used"))
+        is_recent_done = (not is_running) and (now - mt <= RECENT_DONE_SECONDS)
+        is_reasoning = False
+
+        if is_running:
+            state, tone = "RUN", "amber"
+            thought = last_thinking or last_midturn_text or last_tool_desc
+            if reasoning_mode and thought:
+                is_reasoning = True
+                icon = "💭"
+                prefix = ws or redact_and_compress(custom_title, 14)
+                display_title = _format_reasoning_headline(prefix, thought, REASONING_HEADLINE_MAX)
+                meta = last_tool or _t(lang, "thinking")
+                blind_title = _t(lang, "claude_thinking", n=len(items) + 1)
+                blind_meta = "THINKING"
+            else:
+                icon = "●"
+                display_title = title_clean
+                meta = last_tool or _t(lang, "running")
+                blind_title = _t(lang, "claude_active", n=len(items) + 1)
+                blind_meta = "ACTIVE"
+        elif is_recent_done:
+            state, tone, icon = "DONE", "green", "✓"
+            display_title = title_clean
+            meta = format_age(mt, now, lang)
+            blind_title = _t(lang, "claude_done", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+        else:
+            if len(items) >= 1:
+                continue
+            state, tone, icon = "IDLE", "amber", "◌"
+            display_title = title_clean
+            meta = format_age(mt, now, lang)
+            blind_title = _t(lang, "claude_idle", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+
+        claude_uuid = path.stem if _UUID_RE.match(path.stem) else ""
+        items.append({
+            "id": f"claude-{path.stem[:8]}",
+            "source": "claude",
+            "tag": "CLAUDE CLI" if is_cli else "CLAUDE",
+            "state": state,
+            "tone": tone,
+            "icon": icon,
+            "reasoning": is_reasoning,
+            "title": display_title,
+            "meta": meta,
+            "blindTitle": blind_title,
+            "blindMeta": blind_meta,
+            "action": {
+                "type": "session" if claude_uuid else "app",
+                "provider": "claude",
+                "surface": surface,
+                "sessionId": claude_uuid,
+                "target": TERMINAL_FALLBACKS[0] if is_cli else "Claude",
+                "windowHint": redact_and_compress(custom_title or ws, 20),
+                "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else list(TERMINAL_FALLBACKS),
+            },
+            "priority": 95 if state == "RUN" else 55,
+            "ts": mt,
+        })
+        if len(items) >= 3:
+            break
+
+    return items
+
+
+# ---------- Source 3: Codex ----------
+
+def _codex_root() -> Path:
+    return _resolve_agent_root("CODEX_HOME", (".codex",))
+
+
+def _load_codex_history_map() -> Dict[str, str]:
+    hist = _codex_root() / "history.jsonl"
+    result: Dict[str, str] = {}
+    if not hist.is_file():
+        return result
+    _, tail_lines = read_head_tail(str(hist), head_bytes=0, tail_bytes=65536)
+    for ln in tail_lines:
+        try:
+            o = json.loads(ln)
+            if not isinstance(o, dict):
+                continue
+            sid = o.get("session_id")
+            txt = o.get("text")
+            if sid and txt:
+                c = redact_and_compress(str(txt), 22)
+                if c:
+                    result[str(sid)] = c
+        except Exception:
+            continue
+    return result
+
+
+def _extract_codex_summary_text(summary_field: Any) -> str:
+    if isinstance(summary_field, str) and summary_field.strip():
+        return extract_reasoning_snippet(summary_field, REASONING_SNIPPET_MAX)
+    if isinstance(summary_field, list):
+        for elem in reversed(summary_field):
+            if isinstance(elem, dict):
+                txt = elem.get("text") or elem.get("summary_text")
+                if isinstance(txt, str) and txt.strip():
+                    snip = extract_reasoning_snippet(txt, REASONING_SNIPPET_MAX)
+                    if snip:
+                        return snip
+            elif isinstance(elem, str) and elem.strip():
+                snip = extract_reasoning_snippet(elem, REASONING_SNIPPET_MAX)
+                if snip:
+                    return snip
+    return ""
+
+
+def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> List[Dict[str, Any]]:
+    sess_root = _codex_root() / "sessions"
+    if not sess_root.is_dir():
+        return []
+
+    today = datetime.now()
+    day_dirs = [
+        sess_root / f"{today.year:04d}" / f"{today.month:02d}" / f"{today.day:02d}",
+        sess_root / f"{(today - timedelta(days=1)).year:04d}" / f"{(today - timedelta(days=1)).month:02d}" / f"{(today - timedelta(days=1)).day:02d}",
+    ]
+
+    candidates: List[Tuple[float, Path]] = []
+    for d in day_dirs:
+        if not d.is_dir():
+            continue
+        try:
+            for f in os.scandir(d):
+                if not f.is_file() or not f.name.endswith(".jsonl"):
+                    continue
+                st = f.stat()
+                if now - st.st_mtime <= MAX_AGE_SECONDS:
+                    candidates.append((st.st_mtime, Path(f.path)))
+        except OSError:
+            continue
+
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    history_map = _load_codex_history_map()
+
+    items: List[Dict[str, Any]] = []
+    seen_ws: Dict[str, int] = {}
+
+    for mt, path in candidates[:12]:
+        head_lines, tail_lines = read_head_tail(str(path))
+        cwd = ""
+        session_id = ""
+        originator = ""
+        source_kind = ""
+        last_phase = ""
+        last_reasoning_summary = ""
+        last_agent_thought = ""
+        task_state = "unknown"
+        first_user_msg = ""
+
+        for ln in head_lines:
+            try:
+                o = json.loads(ln)
+            except Exception:
+                if not cwd:
+                    m = re.search(r'"cwd"\s*:\s*"([^"]+)"', ln)
+                    if m:
+                        cwd = m.group(1)
+                if not session_id:
+                    m = re.search(r'"(?:session_id|id)"\s*:\s*"([0-9a-f\-]{16,})"', ln)
+                    if m:
+                        session_id = m.group(1)
+                continue
+            if not isinstance(o, dict):
+                continue
+            t = o.get("type")
+            p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+            if t in ("session_meta", "turn_context"):
+                if not cwd and isinstance(p.get("cwd"), str):
+                    cwd = p["cwd"]
+                if not session_id and isinstance(p.get("id") or p.get("session_id"), str):
+                    session_id = str(p.get("id") or p.get("session_id"))
+                if not originator and isinstance(p.get("originator"), str):
+                    originator = p["originator"]
+                if not source_kind and isinstance(p.get("source"), str):
+                    source_kind = p["source"]
+            elif t == "response_item" and p.get("type") == "message" and p.get("role") == "user" and not first_user_msg:
+                for blk in (p.get("content") or []):
+                    if isinstance(blk, dict) and blk.get("type") in ("input_text", "text") and blk.get("text"):
+                        txt = str(blk["text"])
+                        if not txt.startswith("# AGENTS.md") and "<environment_context>" not in txt:
+                            first_user_msg = redact_and_compress(txt, 22)
+                            if first_user_msg:
+                                break
+
+        for ln in tail_lines:
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(o, dict):
+                continue
+            t = o.get("type")
+            p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+            pt = p.get("type")
+            if t == "event_msg":
+                if pt == "task_started":
+                    task_state = "started"
+                elif pt == "task_complete":
+                    task_state = "complete"
+                elif pt == "turn_aborted":
+                    task_state = "aborted"
+                elif pt == "item_completed":
+                    item = p.get("item") if isinstance(p.get("item"), dict) else {}
+                    itype = item.get("type", "")
+                    if itype == "CommandExecution":
+                        last_phase = _t(lang, "phase_cmd")
+                    elif itype == "Reasoning":
+                        last_phase = _t(lang, "phase_reason")
+                        rs = _extract_codex_summary_text(item.get("summary") or item.get("summary_text") or item.get("content"))
+                        if rs:
+                            last_reasoning_summary = rs
+                    elif itype == "AgentMessage":
+                        last_phase = _t(lang, "phase_reply")
+                        for blk in (item.get("content") or []):
+                            if isinstance(blk, dict) and blk.get("text"):
+                                snip = extract_reasoning_snippet(str(blk["text"]), REASONING_SNIPPET_MAX)
+                                if snip:
+                                    last_agent_thought = snip
+                    elif itype == "FileChange":
+                        last_phase = _t(lang, "phase_edit")
+            elif t == "response_item":
+                if pt == "reasoning":
+                    last_phase = _t(lang, "phase_reason")
+                    rs = _extract_codex_summary_text(p.get("summary"))
+                    if rs:
+                        last_reasoning_summary = rs
+                elif pt == "message" and p.get("role") == "assistant":
+                    for blk in (p.get("content") or []):
+                        if isinstance(blk, dict) and blk.get("text"):
+                            snip = extract_reasoning_snippet(str(blk["text"]), REASONING_SNIPPET_MAX)
+                            if snip:
+                                last_agent_thought = snip
+                elif pt in ("custom_tool_call", "function_call"):
+                    last_phase = tool_name_to_phase(str(p.get("name", "")), lang)
+
+        is_running = (now - mt <= ACTIVE_WINDOW_SECONDS) and task_state not in ("complete", "aborted")
+        thought = last_reasoning_summary or last_agent_thought
+
+        orig_low = originator.lower()
+        src_low = source_kind.lower()
+        is_cli = ("desktop" not in orig_low) and (
+            src_low in ("cli", "exec") or "cli" in orig_low or "exec" in orig_low
+        )
+        surface = "cli" if is_cli else "desktop"
+
+        ws = clean_workspace_name(cwd)
+        ws_key = f"{surface}:{ws or f'sess-{session_id[:6]}'}"
+        if ws_key in seen_ws:
+            existing = items[seen_ws[ws_key]]
+            existing["_workers"] = existing.get("_workers", 1) + 1
+            if is_running and existing["state"] != "RUN":
+                existing["state"] = "RUN"
+                existing["tone"] = "amber"
+                existing["icon"] = "💭" if (reasoning_mode and thought) else "●"
+                existing["reasoning"] = bool(reasoning_mode and thought)
+                existing["meta"] = last_phase or _t(lang, "running")
+            if is_running and reasoning_mode and thought and not existing.get("reasoning"):
+                existing["title"] = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
+                existing["icon"] = "💭"
+                existing["reasoning"] = True
+                existing["blindMeta"] = "THINKING"
+            continue
+
+        if len(items) >= 3:
+            continue
+
+        gist = history_map.get(session_id, "") or first_user_msg
+        if ws and gist and ws.lower() not in gist.lower() and len(gist) <= 16:
+            base_title = f"{ws} · {gist}"
+        elif ws:
+            fallback_phase = _t(lang, "work_done") if task_state == "complete" else _t(lang, "work_progress")
+            base_title = f"{ws} · {last_phase or fallback_phase}"
+        elif gist:
+            base_title = gist
+        else:
+            base_title = f"Codex · {last_phase or _t(lang, 'codex_fallback')}"
+
+        is_reasoning = False
+        if is_running:
+            state, tone = "RUN", "amber"
+            if reasoning_mode and thought:
+                is_reasoning = True
+                icon = "💭"
+                display_title = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
+                meta = last_phase or _t(lang, "thinking")
+                blind_title = _t(lang, "codex_thinking", n=len(items) + 1)
+                blind_meta = "THINKING"
+            else:
+                icon = "●"
+                display_title = redact_and_compress(base_title, 30)
+                meta = _t(lang, "running") if (last_phase and last_phase in display_title) else (last_phase or _t(lang, "running"))
+                blind_title = _t(lang, "codex_active", n=len(items) + 1)
+                blind_meta = "ACTIVE"
+        elif task_state == "aborted":
+            state, tone, icon = "WARN", "red", "!"
+            display_title = redact_and_compress(base_title, 30)
+            meta = f"{_t(lang, 'aborted')} · {format_age(mt, now, lang)}"
+            blind_title = _t(lang, "codex_aborted", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+        elif now - mt <= RECENT_DONE_SECONDS:
+            state, tone, icon = "DONE", "green", "✓"
+            display_title = redact_and_compress(base_title, 30)
+            meta = format_age(mt, now, lang)
+            blind_title = _t(lang, "codex_done", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+        else:
+            if len(items) >= 1:
+                continue
+            state, tone, icon = "IDLE", "amber", "◌"
+            display_title = redact_and_compress(base_title, 30)
+            meta = format_age(mt, now, lang)
+            blind_title = _t(lang, "codex_idle", n=len(items) + 1)
+            blind_meta = format_age_blind(mt, now)
+
+        seen_ws[ws_key] = len(items)
+        codex_uuid = session_id if _UUID_RE.match(session_id) else ""
+        base_tag = "CODEX CLI" if is_cli else "CODEX"
+        items.append({
+            "id": f"codex-{(session_id or path.stem)[:8]}",
+            "source": "codex",
+            "tag": base_tag,
+            "state": state,
+            "tone": tone,
+            "icon": icon,
+            "reasoning": is_reasoning,
+            "title": display_title,
+            "meta": meta,
+            "blindTitle": blind_title,
+            "blindMeta": blind_meta,
+            "action": {
+                "type": "session" if codex_uuid else "app",
+                "provider": "codex",
+                "surface": surface,
+                "sessionId": codex_uuid,
+                "target": TERMINAL_FALLBACKS[0] if is_cli else "Codex",
+                "windowHint": ws,
+                "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else (["ChatGPT"] + list(TERMINAL_FALLBACKS)),
+            },
+            "priority": 90 if state == "RUN" else 50,
+            "ts": mt,
+            "_workers": 1,
+        })
+
+    for it in items:
+        w = it.pop("_workers", 1)
+        if w > 1:
+            it["tag"] = f"{it['tag']}×{w}"
+            if it["state"] == "RUN":
+                key = "codex_multi_thinking" if it.get("reasoning") else "codex_multi_active"
+                it["blindTitle"] = _t(lang, key, w=w)
+
+    return items
+
+
+# ---------- Source 4: Remaining Quota / Rate Limits (Codex · Antigravity · Claude) ----------
+
+def _load_quota_cache() -> Dict[str, Any]:
+    if not QUOTA_CACHE_PATH.is_file() or QUOTA_CACHE_PATH.is_symlink():
+        return {}
+    try:
+        raw = json.loads(QUOTA_CACHE_PATH.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_quota_cache(cache: Dict[str, Any]) -> None:
+    try:
+        _atomic_write_private_json(QUOTA_CACHE_PATH, cache)
+    except Exception:
+        pass
+
+
+def _clamp_pct(val: Any) -> Optional[int]:
+    if type(val) not in (int, float) or not math.isfinite(val):
+        return None
+    return max(0, min(100, int(round(val))))
+
+
+def _read_codex_quota_passive(now: float) -> Optional[Dict[str, Any]]:
+    """Read remaining Codex rate_limits directly from the newest local session JSONL (0 network)."""
+    sess_root = _codex_root() / "sessions"
+    if not sess_root.is_dir():
+        return None
+    today = datetime.now()
+    day_dirs = [
+        sess_root / f"{today.year:04d}" / f"{today.month:02d}" / f"{today.day:02d}",
+        sess_root / f"{(today - timedelta(days=1)).year:04d}" / f"{(today - timedelta(days=1)).month:02d}" / f"{(today - timedelta(days=1)).day:02d}",
+    ]
+    files: List[Tuple[float, Path]] = []
+    for d in day_dirs:
+        if not d.is_dir():
+            continue
+        try:
+            for f in os.scandir(d):
+                if f.is_file() and f.name.endswith(".jsonl"):
+                    files.append((f.stat().st_mtime, Path(f.path)))
+        except OSError:
+            continue
+    files.sort(key=lambda x: x[0], reverse=True)
+
+    for _, path in files[:6]:
+        _, tail = read_head_tail(str(path), head_bytes=0, tail_bytes=98304)
+        for ln in reversed(tail):
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if not isinstance(o, dict) or o.get("type") != "event_msg":
+                continue
+            p = o.get("payload")
+            if not isinstance(p, dict) or p.get("type") != "token_count":
+                continue
+            rl = p.get("rate_limits")
+            if not isinstance(rl, dict):
+                continue
+            windows: List[Tuple[str, int]] = []
+            for key in ("primary", "secondary"):
+                w = rl.get(key)
+                if not isinstance(w, dict):
+                    continue
+                used = _clamp_pct(w.get("used_percent"))
+                if used is None:
+                    continue
+                rem = max(0, 100 - used)
+                mins = w.get("window_minutes")
+                label = "5h" if mins == 300 else ("7d" if mins == 10080 else (f"{int(mins // 60)}h" if type(mins) in (int, float) and mins >= 60 else ""))
+                windows.append((label, rem))
+            if windows:
+                min_rem = min(r for _, r in windows)
+                parts = [f"{r}%({lbl})" if lbl else f"{r}%" for lbl, r in windows[:2]]
+                return {"label": "CODEX", "text": "/".join(parts), "minPct": min_rem, "ts": now}
+    return None
+
+
+def _find_agy_bin() -> Optional[str]:
+    for cand in [
+        shutil.which("agy"),
+        str(HOME / ".local" / "bin" / "agy"),
+        str(HOME / ".gemini" / "antigravity" / "bin" / "agy"),
+    ]:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _parse_agy_usage_response(resp_text: str) -> Optional[Dict[str, Any]]:
+    if not resp_text:
+        return None
+    five_h: Optional[int] = None
+    weekly: Optional[int] = None
+    for ln in resp_text.splitlines():
+        cols = [c.strip() for c in ln.split("\t")]
+        if len(cols) < 3:
+            continue
+        group, metric, pct_s = cols[0].lower(), cols[1].lower(), cols[2].rstrip("%")
+        if not pct_s.isdigit():
+            continue
+        pct = max(0, min(100, int(pct_s)))
+        if "gemini" in group or (five_h is None and weekly is None):
+            if "five hour" in metric or "5" in metric:
+                five_h = pct if five_h is None else min(five_h, pct)
+            elif "week" in metric:
+                weekly = pct if weekly is None else min(weekly, pct)
+    vals = [v for v in (five_h, weekly) if v is not None]
+    if not vals:
+        return None
+    if five_h is not None and weekly is not None:
+        text = f"{five_h}%/{weekly}%"
+    elif five_h is not None:
+        text = f"{five_h}%(5h)"
+    else:
+        text = f"{weekly}%(7d)"
+    return {"label": "AGY", "text": text, "minPct": min(vals)}
+
+
+def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Read Antigravity quota via official `agy usage --json`, cached for 5 minutes."""
+    cached = cache.get("antigravity")
+    if isinstance(cached, dict) and now - float(cached.get("ts", 0)) < AGY_QUOTA_TTL:
+        return (cached if cached.get("text") else None), False
+    if HOME != Path.home():
+        return None, False
+    agy_bin = _find_agy_bin()
+    if not agy_bin:
+        return (cached if isinstance(cached, dict) and cached.get("text") else None), False
+    try:
+        r = subprocess.run([agy_bin, "usage", "--json"], capture_output=True, text=True, timeout=4.0)
+        if r.returncode == 0 and r.stdout.strip():
+            obj = json.loads(r.stdout)
+            parsed = _parse_agy_usage_response(str(obj.get("response") or "")) if isinstance(obj, dict) else None
+            if parsed:
+                parsed["ts"] = now
+                cache["antigravity"] = parsed
+                return parsed, True
+    except Exception:
+        pass
+    cache["antigravity"] = {"ts": now, "text": ""}
+    return (cached if isinstance(cached, dict) and cached.get("text") else None), True
+
+
+def _read_claude_keychain_token(config_dir: Path) -> Optional[str]:
+    if sys.platform != "darwin" or HOME != Path.home():
+        return None
+    default_dir = HOME / ".claude"
+    try:
+        if os.path.realpath(config_dir) == os.path.realpath(default_dir):
+            svc = "Claude Code-credentials"
+        else:
+            h8 = hashlib.sha256(str(config_dir).encode("utf-8")).hexdigest()[:8]
+            svc = f"Claude Code-credentials-{h8}"
+        r = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", svc, "-w"],
+            capture_output=True, text=True, timeout=2.5,
+        )
+        if r.returncode != 0 or not r.stdout.strip():
+            return None
+        obj = json.loads(r.stdout.strip())
+        oa = obj.get("claudeAiOauth") if isinstance(obj, dict) else None
+        if not isinstance(oa, dict):
+            return None
+        tok = oa.get("accessToken")
+        exp = oa.get("expiresAt") or 0
+        if not isinstance(tok, str) or not tok:
+            return None
+        exp_sec = float(exp) / 1000.0 if float(exp) > 1e12 else float(exp)
+        if exp_sec and exp_sec < time.time() + 30:
+            return None
+        return tok
+    except Exception:
+        return None
+
+
+def _format_claude_quota(five_h_used: Any, seven_d_used: Any) -> Optional[Dict[str, Any]]:
+    fh_u = _clamp_pct(five_h_used)
+    sd_u = _clamp_pct(seven_d_used)
+    fh_r = (100 - fh_u) if fh_u is not None else None
+    sd_r = (100 - sd_u) if sd_u is not None else None
+    vals = [v for v in (fh_r, sd_r) if v is not None]
+    if not vals:
+        return None
+    if fh_r is not None and sd_r is not None:
+        text = f"{fh_r}%/{sd_r}%"
+    elif fh_r is not None:
+        text = f"{fh_r}%(5h)"
+    else:
+        text = f"{sd_r}%(7d)"
+    return {"label": "CLAUDE", "text": text, "minPct": min(vals)}
+
+
+def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """Read Claude Code quota from passive hook file (~/.agent-ticker/claude-quota.json) or 15m cached OAuth."""
+    # Source A: passive local hook file
+    if CLAUDE_PASSIVE_QUOTA_PATH.is_file() and not CLAUDE_PASSIVE_QUOTA_PATH.is_symlink():
+        try:
+            st = CLAUDE_PASSIVE_QUOTA_PATH.stat()
+            if now - st.st_mtime <= 1800:
+                raw = json.loads(CLAUDE_PASSIVE_QUOTA_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    parsed = _format_claude_quota(raw.get("five_hour_used"), raw.get("seven_day_used"))
+                    if parsed:
+                        parsed["ts"] = st.st_mtime
+                        return parsed, False
+        except Exception:
+            pass
+
+    cached = cache.get("claude")
+    if isinstance(cached, dict) and now - float(cached.get("ts", 0)) < CLAUDE_QUOTA_TTL:
+        return (cached if cached.get("text") else None), False
+    if HOME != Path.home():
+        return None, False
+
+    # Source B: 15-minute TTL cached OAuth usage query
+    config_dirs: List[Path] = []
+    primary = _resolve_agent_root("CLAUDE_CONFIG_DIR", (".claude",))
+    config_dirs.append(primary)
+    alt = HOME / ".claude-accounts"
+    if alt.is_dir():
+        for p in sorted(alt.iterdir()):
+            if p.is_dir() and p not in config_dirs:
+                config_dirs.append(p)
+    default_dir = HOME / ".claude"
+    if default_dir not in config_dirs:
+        config_dirs.append(default_dir)
+
+    tok = None
+    for cdir in config_dirs[:4]:
+        tok = _read_claude_keychain_token(cdir)
+        if tok:
+            break
+    if not tok:
+        cache["claude"] = {"ts": now, "text": ""}
+        return (cached if isinstance(cached, dict) and cached.get("text") else None), True
+
+    try:
+        req = urllib.request.Request(
+            "https://api.anthropic.com/api/oauth/usage",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Content-Type": "application/json",
+                "anthropic-beta": "oauth-2025-04-20",
+                "User-Agent": "claude-code/2.1.300",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            u = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if isinstance(u, dict):
+            fh = u.get("five_hour") if isinstance(u.get("five_hour"), dict) else {}
+            sd = u.get("seven_day") if isinstance(u.get("seven_day"), dict) else {}
+            parsed = _format_claude_quota(fh.get("utilization"), sd.get("utilization"))
+            if parsed:
+                parsed["ts"] = now
+                cache["claude"] = parsed
+                return parsed, True
+    except Exception:
+        pass
+
+    cache["claude"] = {"ts": now, "text": (cached.get("text") if isinstance(cached, dict) else "")}
+    if isinstance(cached, dict) and cached.get("text"):
+        cache["claude"]["minPct"] = cached.get("minPct", 100)
+        return cache["claude"], True
+    return None, True
+
+
+def collect_quota(now: float, lang: str = "en") -> List[Dict[str, Any]]:
+    cache = _load_quota_cache()
+    codex_q = _read_codex_quota_passive(now)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f_agy = pool.submit(_read_agy_quota, now, cache)
+        f_cl = pool.submit(_read_claude_quota, now, cache)
+        agy_q, agy_dirty = f_agy.result()
+        cl_q, cl_dirty = f_cl.result()
+
+    if agy_dirty or cl_dirty:
+        _save_quota_cache(cache)
+
+    entries = [q for q in (agy_q, codex_q, cl_q) if isinstance(q, dict) and q.get("text")]
+    if not entries:
+        return []
+
+    summary = " · ".join(f"{e['label']} {e['text']}" for e in entries)
+    min_pct = min(int(e.get("minPct", 100)) for e in entries)
+    if min_pct < 15:
+        state, tone, icon = "ERR", "red", "!"
+        meta = _t(lang, "quota_low")
+    elif min_pct < 40:
+        state, tone, icon = "WARN", "amber", "⚡"
+        meta = _t(lang, "quota_meta")
+    else:
+        state, tone, icon = "OK", "green", "⚡"
+        meta = _t(lang, "quota_meta")
+
+    return [{
+        "id": "quota-summary",
+        "source": "quota",
+        "tag": "QUOTA",
+        "state": state,
+        "tone": tone,
+        "icon": icon,
+        "reasoning": False,
+        "title": summary,
+        "meta": meta,
+        "blindTitle": summary,
+        "blindMeta": "QUOTA",
+        "action": {"type": "none", "target": ""},
+        "priority": 88 if state == "ERR" else 78,
+        "ts": now,
+    }]
+
+
+# ---------- Source 5: Local Mac System Metrics (Zero External Dependencies) ----------
+
+def _read_cpu_pct() -> Optional[int]:
+    try:
+        ncpu = max(1, os.cpu_count() or 1)
+        out = subprocess.check_output(["ps", "-A", "-o", "%cpu"], text=True, timeout=1.2)
+        total = 0.0
+        for ln in out.splitlines()[1:]:
+            try:
+                v = float(ln.strip())
+                if math.isfinite(v) and v >= 0:
+                    total += v
+            except ValueError:
+                continue
+        pct = int(round(min(100.0, max(0.0, total / ncpu))))
+        return pct
+    except Exception:
+        try:
+            load1 = os.getloadavg()[0]
+            ncpu = max(1, os.cpu_count() or 1)
+            return int(round(min(100.0, max(0.0, (load1 / ncpu) * 100.0))))
+        except Exception:
+            return None
+
+
+def _read_mem_pct() -> Optional[int]:
+    try:
+        total_bytes = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=1.0).strip())
+        if total_bytes <= 0:
+            return None
+        vm_out = subprocess.check_output(["vm_stat"], text=True, timeout=1.0)
+        page_size = 16384
+        m_ps = re.search(r"page size of (\d+) bytes", vm_out)
+        if m_ps:
+            page_size = int(m_ps.group(1))
+        pages: Dict[str, int] = {}
+        for ln in vm_out.splitlines():
+            if ":" not in ln:
+                continue
+            k, v = ln.split(":", 1)
+            digits = v.strip().rstrip(".")
+            if digits.isdigit():
+                pages[k.strip()] = int(digits)
+        used_pages = (
+            pages.get("Pages active", 0)
+            + pages.get("Pages wired down", 0)
+            + pages.get("Pages occupied by compressor", 0)
+        )
+        pct = int(round(min(100.0, max(0.0, (used_pages * page_size / total_bytes) * 100.0))))
+        return pct
+    except Exception:
+        return None
+
+
+def _read_battery_str() -> str:
+    try:
+        out = subprocess.check_output(["pmset", "-g", "batt"], text=True, timeout=1.0)
+        m = re.search(r"(\d{1,3})%;\s*([^;\n]+)", out)
+        if not m:
+            return ""
+        pct = int(m.group(1))
+        status = m.group(2).strip().lower()
+        if "charging" in status and "discharging" not in status:
+            return f"⚡{pct}%"
+        return f"BAT {pct}%"
+    except Exception:
+        return ""
+
+
+def _read_mac_chip() -> str:
+    try:
+        brand = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True, timeout=1.0).strip()
+        brand = re.sub(r"^Apple\s+", "", brand)
+        return redact_and_compress(brand, 14) or "macOS"
+    except Exception:
+        return "macOS"
+
+
+def collect_system(now: float, lang: str = "en") -> List[Dict[str, Any]]:
+    cpu = _read_cpu_pct()
+    mem = _read_mem_pct()
+    batt = _read_battery_str()
+    parts: List[str] = []
+    if cpu is not None:
+        parts.append(f"CPU {cpu}%")
+    if mem is not None:
+        parts.append(f"RAM {mem}%")
+    if batt:
+        parts.append(batt)
+    if not parts:
+        return []
+
+    summary = " · ".join(parts)
+    high = (mem is not None and mem >= 92) or (cpu is not None and cpu >= 92)
+    warm = (mem is not None and mem >= 82) or (cpu is not None and cpu >= 80)
+    tone = "red" if high else ("amber" if warm else "green")
+    chip = _read_mac_chip()
+
+    return [{
+        "id": "sys-mac",
+        "source": "system",
+        "tag": "MAC",
+        "state": "LOAD" if (high or warm) else "OK",
+        "tone": tone,
+        "icon": "■",
+        "title": summary,
+        "meta": chip,
+        "blindTitle": summary,
+        "blindMeta": _t(lang, "mac_host"),
+        "action": {"type": "app", "target": "Activity Monitor"},
+        "priority": 75,
+        "ts": now,
+    }]
+
+
+# ---------- Source 5: Custom Push / Webhook Feed (~/.agent-ticker/custom.json) ----------
+
+def collect_custom(now: float, lang: str = "en") -> List[Dict[str, Any]]:
+    if not CUSTOM_FEED_PATH.is_file() or CUSTOM_FEED_PATH.is_symlink():
+        return []
+    try:
+        data = json.loads(CUSTOM_FEED_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    entries = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) else [])
+    if not isinstance(entries, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for idx, it in enumerate(entries[:8]):
+        if not isinstance(it, dict):
+            continue
+        exp = it.get("expiresAt")
+        if type(exp) in (int, float) and math.isfinite(exp) and exp < now:
+            continue
+        title = redact_and_compress(str(it.get("title") or ""), 30)
+        if not title:
+            continue
+        try:
+            raw_prio = it.get("priority", 85)
+            if isinstance(raw_prio, bool):
+                continue
+            priority = int(raw_prio)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        tag = re.sub(r"[^A-Za-z0-9가-힣_\-×]", "", str(it.get("tag") or "FEED"))[:10].upper() or "FEED"
+        tone = str(it.get("tone") or "amber")
+        if tone not in ("amber", "green", "cyan", "red"):
+            tone = "amber"
+        blind_raw = it.get("blindTitle")
+        blind_title = redact_and_compress(str(blind_raw), 24) if blind_raw is not None else _t(lang, "custom_blind", n=idx + 1)
+        out.append({
+            "id": str(it.get("id") or f"custom-{idx}"),
+            "source": "custom",
+            "tag": tag,
+            "state": str(it.get("state") or "INFO"),
+            "tone": tone,
+            "icon": str(it.get("icon") or "◆")[:2],
+            "title": title,
+            "meta": redact_and_compress(str(it.get("meta") or _t(lang, "custom_meta")), 14),
+            "blindTitle": blind_title,
+            "blindMeta": "FEED",
+            "action": it.get("action") if isinstance(it.get("action"), dict) else {"type": "none", "target": ""},
+            "priority": priority,
+            "ts": now,
+        })
+    return out
+
+
+# ---------- Aggregator ----------
+
+def collect_all(enabled_sources: Optional[List[str]] = None, lang: str = "en", reasoning_mode: bool = True) -> Dict[str, Any]:
+    now = time.time()
+    norm_lang = _normalize_lang(lang)
+    enabled = set(enabled_sources) if enabled_sources else {
+        "antigravity", "claude", "codex", "quota", "system", "custom"
+    }
+
+    items: List[Dict[str, Any]] = []
+    if "antigravity" in enabled:
+        items.extend(collect_antigravity(now, norm_lang, reasoning_mode=reasoning_mode))
+    if "claude" in enabled:
+        items.extend(collect_claude(now, norm_lang, reasoning_mode=reasoning_mode))
+    if "codex" in enabled:
+        items.extend(collect_codex(now, norm_lang, reasoning_mode=reasoning_mode))
+    if "quota" in enabled:
+        items.extend(collect_quota(now, norm_lang))
+    if "system" in enabled:
+        items.extend(collect_system(now, norm_lang))
+    if "custom" in enabled:
+        items.extend(collect_custom(now, norm_lang))
+
+    items.sort(key=lambda x: (
+        1 if x.get("state") in ("RUN", "ERR") else 0,
+        x.get("priority", 0),
+        x.get("ts", 0),
+    ), reverse=True)
+
+    items = items[:12]
+
+    if not items:
+        items.append({
+            "id": "standby",
+            "source": "system",
+            "tag": "STANDBY",
+            "state": "IDLE",
+            "tone": "amber",
+            "icon": "◆",
+            "title": _t(norm_lang, "standby_title"),
+            "meta": datetime.now().strftime("%H:%M"),
+            "blindTitle": _t(norm_lang, "standby_blind"),
+            "blindMeta": datetime.now().strftime("%H:%M"),
+            "action": {"type": "none", "target": ""},
+            "priority": 1,
+            "ts": now,
+        })
+
+    active_count = sum(1 for it in items if it.get("state") == "RUN")
+    alert_count = sum(1 for it in items if it.get("state") == "ERR")
+
+    return {
+        "generatedAt": int(now * 1000),
+        "clock": datetime.now().strftime("%H:%M:%S"),
+        "stats": {
+            "total": len(items),
+            "active": active_count,
+            "alerts": alert_count,
+        },
+        "items": items,
+    }
+
+
+# ---------- Local Push / Webhook HTTP API ----------
+
+MAX_PUSH_BODY_BYTES = 16384
+_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def _is_local_host_header(host_header: Optional[str]) -> bool:
+    if not host_header:
+        return True
+    h = host_header.strip().lower()
+    if h.startswith("[::1]"):
+        rest = h[5:]
+        return rest == "" or (rest.startswith(":") and rest[1:].isdigit())
+    if ":" in h:
+        host_part, port_part = h.rsplit(":", 1)
+        if not port_part.isdigit():
+            return False
+        h = host_part
+    return h in _ALLOWED_HOSTS
+
+
+def _upsert_custom_item(payload: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o700)
+    except OSError:
+        pass
+    lock_path = STATE_DIR / ".custom.lock"
+    with open(lock_path, "a+") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            now = time.time()
+            existing: List[Dict[str, Any]] = []
+            if CUSTOM_FEED_PATH.is_file() and not CUSTOM_FEED_PATH.is_symlink():
+                try:
+                    raw = json.loads(CUSTOM_FEED_PATH.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        raw = raw.get("items")
+                    if isinstance(raw, list):
+                        existing = raw
+                except Exception:
+                    existing = []
+
+            ttl = float(payload.get("ttlSeconds", 1800))
+            if not math.isfinite(ttl):
+                ttl = 1800.0
+            raw_id = payload.get("id")
+            item_id = str(raw_id) if raw_id else f"push-{int(now)}-{uuid.uuid4().hex[:8]}"
+            item: Dict[str, Any] = {
+                "id": item_id,
+                "tag": str(payload.get("tag") or "PUSH"),
+                "title": str(payload.get("title") or ""),
+                "meta": str(payload.get("meta") or "now"),
+                "tone": str(payload.get("tone") or "amber"),
+                "state": str(payload.get("state") or "INFO"),
+                "icon": str(payload.get("icon") or "◆"),
+                "blindTitle": str(payload.get("blindTitle") or "Custom notification"),
+                "priority": int(payload.get("priority", 95)),
+                "expiresAt": now + max(10.0, ttl),
+            }
+            if isinstance(payload.get("action"), dict):
+                item["action"] = payload["action"]
+
+            kept: List[Dict[str, Any]] = []
+            for x in existing:
+                if not isinstance(x, dict) or x.get("id") == item["id"]:
+                    continue
+                exp = x.get("expiresAt", now + 1)
+                try:
+                    if float(exp) <= now:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                kept.append(x)
+
+            kept.insert(0, item)
+            kept = kept[:10]
+            _atomic_write_private_json(CUSTOM_FEED_PATH, kept)
+            return item
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+class _LocalPushServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _watch_parent_pid(srv: ThreadingHTTPServer, parent_pid: int) -> None:
+    """Exit server cleanly if parent process dies or reparents to launchd (pid 1)."""
+    while True:
+        time.sleep(0.4)
+        try:
+            if os.getppid() != parent_pid:
+                break
+            os.kill(parent_pid, 0)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            continue
+        except OSError:
+            break
+    try:
+        srv.shutdown()
+    except Exception:
+        os._exit(0)
+
+
+def run_server(port: int, parent_pid: int = 0, lang: str = "en", reasoning_mode: bool = True) -> None:
+    norm_lang = _normalize_lang(lang)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, code: int, obj: Any) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _check_local_security(self) -> bool:
+            if not _is_local_host_header(self.headers.get("Host")):
+                self._send_json(403, {"error": "forbidden host"})
+                return False
+            if self.headers.get("Origin"):
+                self._send_json(403, {"error": "cross-origin requests forbidden"})
+                return False
+            return True
+
+        def do_GET(self) -> None:
+            if not self._check_local_security():
+                return
+            if self.path.startswith("/api/feed"):
+                self._send_json(200, collect_all(lang=norm_lang, reasoning_mode=reasoning_mode))
+                return
+            if self.path == "/health":
+                self._send_json(200, {"ok": True})
+                return
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self) -> None:
+            if not self._check_local_security():
+                return
+            if self.path == "/api/push":
+                raw_len = self.headers.get("Content-Length", "0")
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid content-length"})
+                    return
+                if length < 0:
+                    self._send_json(400, {"error": "negative content-length"})
+                    return
+                if length > MAX_PUSH_BODY_BYTES:
+                    self._send_json(413, {"error": "payload too large"})
+                    return
+                raw = self.rfile.read(length)
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                    saved = _upsert_custom_item(payload)
+                    self._send_json(200, {"ok": True, "item": saved})
+                except Exception as e:
+                    self._send_json(400, {"error": str(e)})
+                return
+            self._send_json(404, {"error": "not found"})
+
+    srv = _LocalPushServer(("127.0.0.1", port), Handler)
+    if parent_pid > 1:
+        watcher = threading.Thread(target=_watch_parent_pid, args=(srv, parent_pid), daemon=True)
+        watcher.start()
+    try:
+        srv.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+def _safe_json_dumps(obj: Any) -> str:
+    """Emit JSON safe for direct JS evaluation (escapes U+2028, U+2029, and </)."""
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+        .replace("</", "<\\/")
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="AgentTicker local status collector")
+    parser.add_argument("--once", action="store_true", help="Print one snapshot JSON to stdout")
+    parser.add_argument("--sources", default="", help="Comma-separated enabled sources")
+    parser.add_argument("--lang", default="en", help="UI language (en or ko)")
+    parser.add_argument("--compact", action="store_true", help="Disable live reasoning stream and emit compact status only")
+    parser.add_argument("--serve", type=int, default=0, help="Run local HTTP push/feed API on 127.0.0.1:PORT")
+    parser.add_argument("--parent-pid", type=int, default=0, help="Auto-exit --serve when parent PID terminates")
+    parser.add_argument("--push", default="", help="Push a custom one-line headline into ~/.agent-ticker/custom.json")
+    parser.add_argument("--tag", default="NEWS", help="Tag for --push")
+    parser.add_argument("--tone", default="amber", choices=["amber", "green", "cyan", "red"])
+    parser.add_argument("--ttl", type=int, default=1800, help="TTL seconds for --push")
+    args = parser.parse_args()
+    reasoning_mode = not args.compact
+
+    if args.push:
+        saved = _upsert_custom_item({"tag": args.tag, "title": args.push, "tone": args.tone, "ttlSeconds": args.ttl})
+        print(_safe_json_dumps({"ok": True, "item": saved}))
+        return
+
+    if args.serve > 0:
+        run_server(args.serve, parent_pid=args.parent_pid, lang=args.lang, reasoning_mode=reasoning_mode)
+        return
+
+    sources = [s.strip() for s in args.sources.split(",") if s.strip()] if args.sources else None
+    print(_safe_json_dumps(collect_all(sources, lang=args.lang, reasoning_mode=reasoning_mode)))
+
+
+if __name__ == "__main__":
+    main()

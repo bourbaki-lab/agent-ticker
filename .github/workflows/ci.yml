@@ -1,0 +1,36 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Python Unit & Regression Tests
+        run: python3 -m unittest discover -s Tests -p "test_*.py" -v
+
+      - name: Strict Swift Compilation (-warnings-as-errors)
+        run: |
+          xcrun swiftc -swift-version 5 -O -warnings-as-errors \
+            -target "$(uname -m)-apple-macosx13.0" \
+            -framework AppKit -framework WebKit -framework Carbon -framework ApplicationServices \
+            -Xlinker -weak_framework -Xlinker SwiftUI -Xlinker -weak_framework -Xlinker Translation \
+            Sources/*.swift -o /tmp/agent-ticker-ci
+          rm -f /tmp/agent-ticker-ci
+
+      - name: Shell Script Syntax Check
+        run: |
+          bash -n build.sh
+          bash -n scripts/release.sh
+
+      - name: Build App Bundle & Verify Codesign
+        run: |
+          bash build.sh
+          codesign --verify --strict --deep dist/AgentTicker.app

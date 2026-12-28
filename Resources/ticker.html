@@ -1,0 +1,753 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      font-family: "SF Pro Display", "Apple SD Gothic Neo", -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.8); }
+    }
+    @keyframes sparkle-twinkle {
+      0%, 100% { opacity: 0.4; transform: scale(0.86); }
+      45% { opacity: 1; transform: scale(1.22); }
+      72% { opacity: 0.6; transform: scale(0.96); }
+    }
+    @keyframes sheen-sweep {
+      0% { transform: translateX(-160px) skewX(-24deg); opacity: 0; }
+      14% { opacity: 0.22; }
+      52% { opacity: 0.08; }
+      100% { transform: translateX(calc(100vw + 220px)) skewX(-24deg); opacity: 0; }
+    }
+    @keyframes led-subtle-breathe {
+      0%, 96%, 100% { opacity: 1; }
+      97.5% { opacity: 0.94; }
+    }
+
+    #shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      transition: background 180ms ease, border-color 180ms ease, border-radius 180ms ease;
+    }
+
+    /* Size presets via data-size */
+    #shell[data-size="slim"]     { --fs-title: 13px; --fs-tag: 11.5px; --fs-meta: 11.5px; --pad-x: 8px; }
+    #shell[data-size="standard"] { --fs-title: 14.5px; --fs-tag: 12px; --fs-meta: 12.5px; --pad-x: 10px; }
+    #shell[data-size="large"]    { --fs-title: 17px; --fs-tag: 13.5px; --fs-meta: 14px; --pad-x: 12px; }
+
+    /* Inset floating style */
+    #shell.inset {
+      border-radius: 8px;
+    }
+
+    /* ============ THEME 1 (DEFAULT): D+ High-Legibility Ultra-Slim Amber ============ */
+    #shell.theme-slim-amber {
+      background: linear-gradient(180deg, #0b0c10 0%, #06070a 58%, #090b0e 100%);
+      border-top: 1px solid rgba(255, 200, 82, 0.48);
+      border-bottom: 1px solid rgba(255, 190, 64, 0.22);
+      box-shadow: inset 0 0 18px rgba(255, 184, 48, 0.08);
+    }
+    #shell.theme-slim-amber.inset {
+      border: 1px solid rgba(255, 200, 82, 0.45);
+    }
+    #shell.theme-slim-amber::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: repeating-linear-gradient(
+        0deg,
+        rgba(0, 0, 0, 0.12) 0px,
+        rgba(0, 0, 0, 0.12) 1px,
+        transparent 1px,
+        transparent 3px
+      );
+      z-index: 4;
+    }
+
+    /* ============ THEME 2: A — Exchange LED Dot Matrix ============ */
+    #shell.theme-led-matrix {
+      background: linear-gradient(180deg, #0d1016 0%, #050608 55%, #0a0c11 100%);
+      border-top: 1px solid #2b3240;
+      border-bottom: 1px solid #1d222c;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08), inset 0 -2px 8px rgba(0,0,0,0.85);
+    }
+    #shell.theme-led-matrix::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(0, 0, 0, 0.48) 0.9px, transparent 1.1px);
+      background-size: 3px 3px;
+      z-index: 4;
+    }
+
+    /* ============ THEME 3: B — Bloomberg Breaking News Bar ============ */
+    #shell.theme-bloomberg {
+      background: linear-gradient(180deg, #111726 0%, #090d16 100%);
+      border-top: 2px solid #f59e0b;
+      border-bottom: 1px solid #23304a;
+    }
+
+    /* ============ THEME 4: C — macOS Glass Neon Dock ============ */
+    #shell.theme-glass-neon {
+      background: linear-gradient(90deg, rgba(14, 18, 30, 0.88), rgba(22, 27, 45, 0.86), rgba(14, 18, 30, 0.88));
+      border: 1px solid rgba(148, 168, 255, 0.34);
+      border-radius: 999px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), 0 0 18px rgba(56, 189, 248, 0.14);
+    }
+
+    /* Travelling subtle specular sheen (behind text!) */
+    .sheen {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 140px;
+      background: linear-gradient(90deg, transparent, rgba(255, 224, 148, 0.18), transparent);
+      animation: sheen-sweep 7.2s ease-in-out infinite;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .theme-glass-neon .sheen {
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+    }
+    .theme-bloomberg .sheen {
+      display: none;
+    }
+
+    /* Left live / blind anchor cap */
+    #left-cap {
+      position: relative;
+      z-index: 6;
+      height: 100%;
+      padding: 0 var(--pad-x);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      cursor: pointer;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: var(--fs-tag);
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      background: rgba(14, 16, 22, 0.94);
+      border-right: 1px solid rgba(255, 200, 82, 0.24);
+      color: #ffd670;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    #left-cap:hover {
+      background: rgba(255, 200, 82, 0.14);
+    }
+    .theme-bloomberg #left-cap {
+      background: linear-gradient(135deg, #d97706, #b45309);
+      color: #ffffff;
+      border-right: none;
+      box-shadow: 4px 0 12px rgba(0,0,0,0.5);
+    }
+    .theme-glass-neon #left-cap {
+      background: rgba(255,255,255,0.06);
+      border-right: 1px solid rgba(255,255,255,0.14);
+      color: #7cf5ff;
+      padding-left: 14px;
+    }
+    #shell.blind #left-cap {
+      background: linear-gradient(135deg, #3b2667, #241845);
+      color: #d8b4fe;
+      border-right-color: rgba(192, 132, 252, 0.45);
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: #ffbe3b;
+      box-shadow: 0 0 8px #ffbe3b;
+      animation: pulse-dot 1.4s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+    #shell.blind .live-dot {
+      background: #c084fc;
+      box-shadow: 0 0 8px #c084fc;
+    }
+    #shell.has-alert:not(.blind) .live-dot {
+      background: #ff5c7c;
+      box-shadow: 0 0 9px #ff5c7c;
+    }
+    .theme-bloomberg #shell:not(.blind) .live-dot,
+    .theme-bloomberg #left-cap .live-dot {
+      background: #ffffff;
+      box-shadow: 0 0 6px #ffffff;
+    }
+
+    /* Viewport & Track */
+    #viewport {
+      position: relative;
+      z-index: 2;
+      flex: 1;
+      height: 100%;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      mask-image: linear-gradient(90deg, transparent 0px, #000 16px, #000 calc(100% - 16px), transparent 100%);
+      -webkit-mask-image: linear-gradient(90deg, transparent 0px, #000 16px, #000 calc(100% - 16px), transparent 100%);
+    }
+
+    #track {
+      display: flex;
+      align-items: center;
+      width: max-content;
+      will-change: transform;
+      animation: led-subtle-breathe 8s infinite;
+    }
+
+    .ticker-set {
+      display: flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    .ticker-item {
+      display: inline-flex;
+      align-items: center;
+      white-space: nowrap;
+      padding: 2px 4px;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background 120ms ease;
+    }
+    .ticker-item:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .item-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      margin-right: 6px;
+      animation: pulse-dot 1.25s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+
+    .item-tag {
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: var(--fs-tag);
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      padding: 1px 6px;
+      border-radius: 3px;
+      margin-right: 8px;
+      line-height: 1.3;
+    }
+
+    .item-title {
+      font-size: var(--fs-title);
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      margin-right: 7px;
+      line-height: 1.2;
+    }
+
+    .item-meta {
+      font-family: "SF Mono", "Apple SD Gothic Neo", monospace;
+      font-size: var(--fs-meta);
+      font-weight: 500;
+      opacity: 0.9;
+      line-height: 1.2;
+    }
+
+    .item-sep {
+      display: inline-flex;
+      align-items: center;
+      margin: 0 15px;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      pointer-events: none;
+    }
+    .sparkle {
+      animation: sparkle-twinkle 2.2s ease-in-out infinite;
+    }
+
+    /* High-legibility D+ & LED Color Tones */
+    /* Tone: amber */
+    .tone-amber .item-dot { background: #ffd056; box-shadow: 0 0 8px #ffbe3b; }
+    .tone-amber .item-tag {
+      color: #ffd970;
+      background: rgba(255, 196, 61, 0.16);
+      border: 1px solid rgba(255, 206, 92, 0.45);
+      text-shadow: 0 0 6px rgba(255, 196, 61, 0.5);
+    }
+    .tone-amber .item-title {
+      color: #fff3d1;
+      text-shadow: 0 0 8px rgba(255, 196, 61, 0.34);
+    }
+    .tone-amber .item-meta { color: #d8cfa8; }
+
+    /* Tone: green */
+    .tone-green .item-dot { background: #5effad; box-shadow: 0 0 8px #38f294; }
+    .tone-green .item-tag {
+      color: #6effb8;
+      background: rgba(52, 235, 148, 0.15);
+      border: 1px solid rgba(94, 255, 173, 0.45);
+      text-shadow: 0 0 6px rgba(52, 235, 148, 0.5);
+    }
+    .tone-green .item-title {
+      color: #e9fff3;
+      text-shadow: 0 0 8px rgba(52, 235, 148, 0.32);
+    }
+    .tone-green .item-meta { color: #a8e3c4; }
+
+    /* Tone: cyan */
+    .tone-cyan .item-dot { background: #6df2ff; box-shadow: 0 0 8px #38e5ff; }
+    .tone-cyan .item-tag {
+      color: #7bf5ff;
+      background: rgba(56, 224, 255, 0.16);
+      border: 1px solid rgba(109, 242, 255, 0.48);
+      text-shadow: 0 0 6px rgba(56, 224, 255, 0.52);
+    }
+    .tone-cyan .item-title {
+      color: #eafdff;
+      text-shadow: 0 0 8px rgba(56, 224, 255, 0.34);
+    }
+    .tone-cyan .item-meta { color: #a7dce6; }
+
+    /* Tone: red */
+    .tone-red .item-dot { background: #ff6685; box-shadow: 0 0 9px #ff4069; }
+    .tone-red .item-tag {
+      color: #ff859e;
+      background: rgba(255, 72, 110, 0.22);
+      border: 1px solid rgba(255, 112, 140, 0.58);
+      text-shadow: 0 0 7px rgba(255, 72, 110, 0.6);
+    }
+    .tone-red .item-title {
+      color: #ffe2e8;
+      text-shadow: 0 0 8px rgba(255, 82, 118, 0.42);
+    }
+    .tone-red .item-meta { color: #f0b0be; }
+
+    /* Theme overrides for LED Matrix (stronger phosphor color on title) */
+    .theme-led-matrix .tone-amber .item-title { color: #ffcf5c; text-shadow: 0 0 8px rgba(255, 184, 36, 0.72); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
+    .theme-led-matrix .tone-green .item-title { color: #4dff9e; text-shadow: 0 0 8px rgba(54, 255, 154, 0.72); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
+    .theme-led-matrix .tone-cyan  .item-title { color: #5ef0ff; text-shadow: 0 0 8px rgba(71, 235, 255, 0.72); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
+    .theme-led-matrix .tone-red   .item-title { color: #ff6b86; text-shadow: 0 0 9px rgba(255, 77, 109, 0.8); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
+
+    /* Theme overrides for Bloomberg */
+    .theme-bloomberg .item-title { text-shadow: none; color: #f8fafc; font-weight: 600; }
+    .theme-bloomberg .tone-red .item-title { color: #fecdd3; }
+    .theme-bloomberg .item-meta { color: #94a3b8; }
+
+    /* Theme overrides for Glass Neon */
+    .theme-glass-neon .item-tag { border-radius: 999px; padding: 1px 8px; }
+    .theme-glass-neon .item-title { color: #f8fafc; }
+
+    /* Right compact clock / hover status cap */
+    #right-cap {
+      position: relative;
+      z-index: 6;
+      height: 100%;
+      padding: 0 var(--pad-x);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      font-family: "SF Mono", Menlo, monospace;
+      font-size: var(--fs-meta);
+      font-variant-numeric: tabular-nums;
+      color: #d4c494;
+      background: rgba(12, 14, 19, 0.94);
+      border-left: 1px solid rgba(255, 200, 82, 0.22);
+    }
+    .theme-bloomberg #right-cap {
+      color: #cbd5e1;
+      background: rgba(12, 16, 28, 0.95);
+      border-left-color: #243047;
+    }
+    .theme-glass-neon #right-cap {
+      background: rgba(255,255,255,0.05);
+      border-left-color: rgba(255,255,255,0.14);
+      color: #e2e8f0;
+      padding-right: 14px;
+    }
+    #settings-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-left: 4px;
+      padding: 2px 4px;
+      border-radius: 4px;
+      cursor: pointer;
+      color: #b8aa82;
+      font-size: 13px;
+      line-height: 1;
+      transition: color 120ms ease, background 120ms ease;
+    }
+    #settings-btn:hover {
+      color: #ffe399;
+      background: rgba(255, 200, 82, 0.16);
+    }
+    #pause-pill {
+      display: none;
+      color: #ffd670;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    #shell.hovering #pause-pill {
+      display: inline;
+    }
+    #shell.hovering #clock-text {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="shell" class="theme-slim-amber" data-size="standard">
+    <div class="sheen"></div>
+    <div id="left-cap" title="클릭: 블라인드 모드 전환">
+      <span class="live-dot"></span>
+      <span id="left-label">LIVE</span>
+    </div>
+    <div id="viewport">
+      <div id="track">
+        <div id="set-1" class="ticker-set"></div>
+        <div id="set-2" class="ticker-set"></div>
+      </div>
+    </div>
+    <div id="right-cap">
+      <span id="clock-text">--:--</span>
+      <span id="pause-pill">⏸ PAUSED</span>
+      <span id="settings-btn" title="설정 (모니터·테마·속도)">⚙</span>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      items: [],
+      pendingItems: null,
+      renderedSignature: "",
+      language: "en",
+      blindMode: false,
+      theme: "slim-amber",
+      size: "standard",
+      inset: false,
+      speedMult: 1.0,
+      hovering: false,
+      hoverSuppressed: false,
+      offsetX: 0,
+      velocity: 68, // current px/sec (smoothly eased)
+      baseSpeed: 68,
+      setWidth: 0,
+      lastFrameTs: 0
+    };
+
+    const shell = document.getElementById("shell");
+    const leftCap = document.getElementById("left-cap");
+    const leftLabel = document.getElementById("left-label");
+    const viewport = document.getElementById("viewport");
+    const track = document.getElementById("track");
+    const set1 = document.getElementById("set-1");
+    const set2 = document.getElementById("set-2");
+    const clockText = document.getElementById("clock-text");
+
+    function postToHost(payload) {
+      try {
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tickerAction) {
+          window.webkit.messageHandlers.tickerAction.postMessage(payload);
+        }
+      } catch (_) {}
+    }
+
+    function escapeHtml(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function sepGlyph(theme, idx) {
+      const delay = ((idx * 0.37) % 2.1).toFixed(2);
+      if (theme === "bloomberg") {
+        return `<span class="item-sep" style="color:#334155">|</span>`;
+      }
+      if (theme === "glass-neon") {
+        return `<span class="item-sep sparkle" style="color:#7cf5ff;text-shadow:0 0 8px #38e5ff;animation-delay:${delay}s">✦</span>`;
+      }
+      if (theme === "led-matrix") {
+        return `<span class="item-sep sparkle" style="color:#ffbe3b;text-shadow:0 0 8px rgba(255,184,36,0.75);animation-delay:${delay}s">◆</span>`;
+      }
+      // slim-amber (D+)
+      return `<span class="item-sep sparkle" style="color:#ffca52;text-shadow:0 0 6px rgba(255,196,61,0.55);animation-delay:${delay}s">✦</span>`;
+    }
+
+    function buildItemsHtml(items) {
+      if (!items || !items.length) return "";
+      return items.map((it, idx) => {
+        const tone = it.tone || "amber";
+        const isLive = it.state === "RUN" || it.state === "ERR";
+        const title = state.blindMode ? (it.blindTitle || "") : it.title;
+        const meta = state.blindMode ? (it.blindMeta || "") : it.meta;
+        const tagPrefix = it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : "");
+        const metaHtml = meta ? `<span class="item-meta">[${escapeHtml(meta)}]</span>` : "";
+        return `
+          <span class="ticker-item tone-${escapeHtml(tone)}" data-idx="${idx}" data-id="${escapeHtml(it.id || idx)}">
+            ${isLive ? `<span class="item-dot"></span>` : ""}
+            <span class="item-tag">${escapeHtml(tagPrefix)}${escapeHtml(it.tag)}</span>
+            <span class="item-title">${escapeHtml(title)}</span>
+            ${metaHtml}
+          </span>${sepGlyph(state.theme, idx)}`;
+      }).join("");
+    }
+
+    function measureSetWidth() {
+      const w = set1.getBoundingClientRect().width;
+      if (w > 10) {
+        state.setWidth = w;
+        if (state.offsetX >= w) {
+          state.offsetX = state.offsetX % w;
+        }
+      }
+    }
+
+    function renderImmediate(items) {
+      state.items = items;
+      const html = buildItemsHtml(items);
+      set1.innerHTML = html;
+      set2.innerHTML = html;
+      // Ensure track is always wider than viewport even on 3440px+ ultrawides
+      requestAnimationFrame(() => {
+        measureSetWidth();
+        const vpW = viewport.getBoundingClientRect().width || 1200;
+        if (state.setWidth > 0 && state.setWidth < vpW + 200) {
+          const reps = Math.ceil((vpW + 200) / state.setWidth);
+          const repeated = html.repeat(Math.min(reps, 6));
+          set1.innerHTML = repeated;
+          set2.innerHTML = repeated;
+          measureSetWidth();
+        }
+      });
+      updateLeftBadge();
+    }
+
+    function updateInPlaceIfSameIds(newItems) {
+      if (newItems.length !== state.items.length) return false;
+      for (let i = 0; i < newItems.length; i++) {
+        if (newItems[i].id !== state.items[i].id) return false;
+      }
+      state.items = newItems;
+      for (const container of [set1, set2]) {
+        const nodes = container.querySelectorAll(".ticker-item");
+        nodes.forEach((node) => {
+          const idx = Number(node.getAttribute("data-idx"));
+          const it = newItems[idx];
+          if (!it) return;
+          node.className = `ticker-item tone-${it.tone || "amber"}`;
+          const isLive = it.state === "RUN" || it.state === "ERR";
+          let dotEl = node.querySelector(".item-dot");
+          if (isLive && !dotEl) {
+            dotEl = document.createElement("span");
+            dotEl.className = "item-dot";
+            node.insertBefore(dotEl, node.firstChild);
+          } else if (!isLive && dotEl) {
+            dotEl.remove();
+          }
+          const titleEl = node.querySelector(".item-title");
+          const metaEl = node.querySelector(".item-meta");
+          const tagEl = node.querySelector(".item-tag");
+          const title = state.blindMode ? (it.blindTitle || "") : it.title;
+          const meta = state.blindMode ? (it.blindMeta || "") : it.meta;
+          if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+          if (metaEl) metaEl.textContent = meta ? `[${meta}]` : "";
+          const tagPrefix = it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : "");
+          if (tagEl) tagEl.textContent = tagPrefix + (it.tag || "");
+        });
+      }
+      requestAnimationFrame(measureSetWidth);
+      updateLeftBadge();
+      return true;
+    }
+
+    function updateLeftBadge() {
+      const hasAlert = state.items.some((i) => i.state === "ERR");
+      const activeCount = state.items.filter((i) => i.state === "RUN").length;
+      shell.classList.toggle("has-alert", hasAlert);
+      shell.classList.toggle("blind", state.blindMode);
+      if (state.blindMode) {
+        leftLabel.textContent = "BLIND";
+      } else if (activeCount > 0) {
+        leftLabel.textContent = `LIVE · ${activeCount}`;
+      } else {
+        leftLabel.textContent = "LIVE";
+      }
+    }
+
+    function updateClock() {
+      const d = new Date();
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      clockText.textContent = `${hh}:${mm}`;
+    }
+
+    // Continuous 60-120fps smooth rAF scroll loop with zero-jump wrap & ease-out hover brake
+    function tick(ts) {
+      if (!state.lastFrameTs) state.lastFrameTs = ts;
+      const dt = Math.min(0.06, (ts - state.lastFrameTs) / 1000);
+      state.lastFrameTs = ts;
+
+      const targetVel = state.hovering ? 0 : state.baseSpeed * state.speedMult;
+      const accel = state.hovering ? 14 : 8;
+      state.velocity += (targetVel - state.velocity) * Math.min(1, dt * accel);
+      if (Math.abs(state.velocity) < 0.15 && state.hovering) state.velocity = 0;
+
+      if (state.setWidth > 0 && state.velocity > 0) {
+        state.offsetX += state.velocity * dt;
+        if (state.offsetX >= state.setWidth) {
+          state.offsetX -= state.setWidth;
+          if (state.pendingItems) {
+            const next = state.pendingItems;
+            state.pendingItems = null;
+            renderImmediate(next);
+          }
+        }
+        track.style.transform = `translate3d(${-state.offsetX.toFixed(2)}px, 0, 0)`;
+      }
+      requestAnimationFrame(tick);
+    }
+
+    function setHover(active) {
+      if (!active) {
+        state.hovering = false;
+        state.hoverSuppressed = false;
+        shell.classList.toggle("hovering", false);
+        return;
+      }
+      if (state.hoverSuppressed) return;
+      state.hovering = true;
+      shell.classList.toggle("hovering", true);
+    }
+
+    function resumeAfterClick() {
+      state.hovering = false;
+      state.hoverSuppressed = true;
+      shell.classList.toggle("hovering", false);
+    }
+
+    // Public API invoked by Swift WKWebView
+    window.AgentTicker = {
+      setHover,
+      resumeAfterClick,
+
+      applyConfig(cfg) {
+        if (!cfg) return;
+        const themeChanged = cfg.theme && cfg.theme !== state.theme;
+        const blindChanged = typeof cfg.blindMode === "boolean" && cfg.blindMode !== state.blindMode;
+        if (cfg.language) {
+          state.language = cfg.language;
+          const isKo = String(cfg.language).startsWith("ko");
+          leftCap.title = isKo ? "클릭: 블라인드 모드 전환" : "Click: Toggle Blind Mode";
+          document.getElementById("settings-btn").title = isKo ? "설정 (모니터·테마·속도)" : "Settings (Displays · Theme · Speed)";
+        }
+        if (cfg.theme) state.theme = cfg.theme;
+        if (cfg.heightPreset) state.size = cfg.heightPreset;
+        if (typeof cfg.inset === "boolean") state.inset = cfg.inset;
+        if (typeof cfg.speed === "number") state.speedMult = cfg.speed;
+        if (typeof cfg.blindMode === "boolean") state.blindMode = cfg.blindMode;
+
+        shell.classList.remove("theme-slim-amber", "theme-led-matrix", "theme-bloomberg", "theme-glass-neon");
+        shell.classList.add(`theme-${state.theme}`);
+        shell.classList.toggle("inset", state.inset || state.theme === "glass-neon");
+        shell.setAttribute("data-size", state.size);
+        updateLeftBadge();
+
+        if ((themeChanged || blindChanged) && state.items.length) {
+          renderImmediate(state.items);
+        }
+      },
+
+      updateFeed(payload) {
+        if (!payload || !Array.isArray(payload.items)) return;
+        const sig = JSON.stringify(payload.items.map((x) => [x.id, x.tag, x.state, x.tone, !!x.reasoning, x.title, x.meta]));
+        if (sig === state.renderedSignature) return;
+        state.renderedSignature = sig;
+        state.pendingItems = null;
+
+        if (!state.items.length) {
+          renderImmediate(payload.items);
+        } else if (!updateInPlaceIfSameIds(payload.items)) {
+          // If items list changed: queue for seamless wrap, or swap immediately if hovering/near start
+          if (state.offsetX < 40 || state.setWidth === 0) {
+            renderImmediate(payload.items);
+          } else {
+            state.pendingItems = payload.items;
+          }
+        }
+      }
+    };
+
+    // Interactions
+    viewport.addEventListener("mouseenter", () => setHover(true));
+    viewport.addEventListener("mouseleave", () => setHover(false));
+    viewport.addEventListener("pointerleave", () => setHover(false));
+    viewport.addEventListener("pointercancel", () => setHover(false));
+
+    leftCap.addEventListener("click", (e) => {
+      e.stopPropagation();
+      resumeAfterClick();
+      postToHost({ cmd: "toggleBlind" });
+    });
+
+    document.getElementById("settings-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      resumeAfterClick();
+      postToHost({ cmd: "openSettings" });
+    });
+
+    viewport.addEventListener("click", (e) => {
+      resumeAfterClick();
+      const el = e.target && typeof e.target.closest === "function" ? e.target.closest(".ticker-item") : null;
+      if (!el) return;
+      const idx = Number(el.getAttribute("data-idx"));
+      const item = state.items[idx];
+      if (item && item.action) {
+        postToHost({ cmd: "openAction", action: item.action });
+      }
+    });
+
+    document.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      resumeAfterClick();
+      postToHost({ cmd: "contextMenu" });
+    });
+
+    document.addEventListener("mouseleave", () => setHover(false));
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) setHover(false);
+    });
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("blur", () => setHover(false));
+    }
+
+    updateClock();
+    setInterval(updateClock, 5000);
+    requestAnimationFrame(tick);
+    postToHost({ cmd: "ready" });
+  </script>
+</body>
+</html>
