@@ -2,7 +2,11 @@
 
 > A stock-exchange-style floating LED ticker bar for macOS that streams privacy-safe, single-line headlines of your local AI coding agents (**Antigravity**, **Claude Code**, **Codex**), **Mac system metrics**, and custom **webhook/CLI alerts** across any of your monitors.
 
-[한국어 문서 (README.ko.md)](README.ko.md) · [Download v1.0.0 DMG & Demo Video](https://github.com/bourbaki-lab/agent-ticker/releases/tag/v1.0.0)
+[한국어 문서 (README.ko.md)](README.ko.md) · [Download v1.0.0 DMG](https://github.com/bourbaki-lab/agent-ticker/releases/tag/v1.0.0)
+
+![Agent Ticker macOS Demo](docs/demo.webp)
+
+<sub>35s real macOS usage capture — hover pause, Blind Mode, Settings & 4 themes, Apple On-Device Translation, and live Push API · Full 1080p 60fps MP4: [`docs/demo.mp4`](docs/demo.mp4)</sub>
 
 ---
 

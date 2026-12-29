@@ -2,7 +2,11 @@
 
 > macOS 모니터 가장자리에 증권거래소 전광판처럼 떠서 로컬 AI 코딩 에이전트(**Antigravity**, **Claude Code**, **Codex**), **Mac 시스템 리소스(CPU·RAM·배터리)**, 그리고 **커스텀 Push/Webhook 알림**을 전문 노출 없이 한 줄 뉴스 헤드라인으로 흘려주는 네이티브 플로팅 앱입니다.
 
-[English Documentation (README.md)](README.md) · [v1.0.0 설치 파일(DMG) 및 실사용 데모 영상](https://github.com/bourbaki-lab/agent-ticker/releases/tag/v1.0.0)
+[English Documentation (README.md)](README.md) · [v1.0.0 설치 파일(DMG) 다운로드](https://github.com/bourbaki-lab/agent-ticker/releases/tag/v1.0.0)
+
+![Agent Ticker macOS 실사용 데모](docs/demo.webp)
+
+<sub>실제 macOS 데스크톱 35초 실사용 화면 — 호버 정지 · 블라인드 모드 · 설정 창 및 4종 테마 전환 · Apple 온디바이스 번역 · 터미널 Push API · 1080p 60fps 원본: [`docs/demo.mp4`](docs/demo.mp4)</sub>
 
 ---
 
