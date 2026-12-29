@@ -527,17 +527,21 @@
     }
 
     function renderImmediate(items) {
+      const gen = (state.renderGeneration = (state.renderGeneration || 0) + 1);
       state.items = items;
       const html = buildItemsHtml(items);
       set1.innerHTML = html;
       set2.innerHTML = html;
       // Ensure track is always wider than viewport even on 3440px+ ultrawides
       requestAnimationFrame(() => {
+        if (gen !== state.renderGeneration) return;
         measureSetWidth();
         const vpW = viewport.getBoundingClientRect().width || 1200;
         if (state.setWidth > 0 && state.setWidth < vpW + 200) {
+          // Rebuild from current state so a blindMode/theme flip before rAF can never re-expose unmasked HTML
+          const freshHtml = buildItemsHtml(state.items);
           const reps = Math.ceil((vpW + 200) / state.setWidth);
-          const repeated = html.repeat(Math.min(reps, 6));
+          const repeated = freshHtml.repeat(Math.min(reps, 6));
           set1.innerHTML = repeated;
           set2.innerHTML = repeated;
           measureSetWidth();
@@ -551,6 +555,7 @@
       for (let i = 0; i < newItems.length; i++) {
         if (newItems[i].id !== state.items[i].id) return false;
       }
+      state.renderGeneration = (state.renderGeneration || 0) + 1;
       state.items = newItems;
       for (const container of [set1, set2]) {
         const nodes = container.querySelectorAll(".ticker-item");
@@ -694,8 +699,11 @@
         shell.setAttribute("data-size", state.size);
         updateLeftBadge();
 
-        if ((themeChanged || blindChanged) && state.items.length) {
-          renderImmediate(state.items);
+        if ((themeChanged || blindChanged)) {
+          state.renderGeneration = (state.renderGeneration || 0) + 1;
+          if (state.items.length) {
+            renderImmediate(state.items);
+          }
         }
       },
 
@@ -712,14 +720,21 @@
         state.pendingItems = null;
         state.pendingUrgent = false;
 
-        const prevIds = new Set(state.items.map((x) => x.id));
-        const hasNewUrgent = payload.items.some(
-          (x) => !prevIds.has(x.id) && (x.state === "ERR" || x.source === "custom")
-        );
+        const prevById = new Map(state.items.map((x) => [x.id, x]));
+        const hasNewUrgent = payload.items.some((x) => {
+          const prev = prevById.get(x.id);
+          if (!prev) return x.state === "ERR" || x.source === "custom";
+          return prev.state !== "ERR" && x.state === "ERR";
+        });
 
         if (!state.items.length) {
           renderImmediate(payload.items);
-        } else if (!updateInPlaceIfSameIds(payload.items)) {
+        } else if (updateInPlaceIfSameIds(payload.items)) {
+          if (hasNewUrgent && !state.hovering) {
+            state.offsetX = 0;
+            track.style.transform = "translate3d(0px, 0, 0)";
+          }
+        } else {
           // Immediately surface newly arrived ERR alerts / short-TTL custom pushes unless user is hovering to click
           if (hasNewUrgent && !state.hovering) {
             state.offsetX = 0;

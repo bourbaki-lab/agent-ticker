@@ -487,6 +487,108 @@ def _atomic_write_private_json(path: Path, obj: Any) -> None:
 
 # ---------- Source 1: Antigravity (Desktop App + agy CLI) ----------
 
+def _prioritize_agent_items(items: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
+    """Prioritize active (RUN) and warning (WARN) sessions above DONE/IDLE before applying display cap."""
+    non_idle = [it for it in items if it.get("state") != "IDLE"]
+    if non_idle:
+        pool = non_idle
+    else:
+        pool = items[:1]
+    pool.sort(key=lambda x: (
+        2 if x.get("state") == "RUN" else (1 if x.get("state") == "WARN" else 0),
+        x.get("ts", 0),
+    ), reverse=True)
+    return pool[:limit]
+
+
+def _find_recent_codex_session_files(now: float, max_age: float) -> List[Tuple[float, Path]]:
+    """Walk ~/.codex/sessions/YYYY/MM/DD/*.jsonl so resumed sessions created days ago are still detected."""
+    sess_root = _codex_root() / "sessions"
+    if not sess_root.is_dir():
+        return []
+    files: List[Tuple[float, Path]] = []
+    try:
+        year_entries = sorted((e for e in os.scandir(sess_root) if e.is_dir()), key=lambda e: e.name, reverse=True)
+    except OSError:
+        return []
+    for y_ent in year_entries[:3]:
+        try:
+            month_entries = sorted((e for e in os.scandir(y_ent.path) if e.is_dir()), key=lambda e: e.name, reverse=True)
+        except OSError:
+            continue
+        for m_ent in month_entries:
+            try:
+                day_entries = sorted((e for e in os.scandir(m_ent.path) if e.is_dir()), key=lambda e: e.name, reverse=True)
+            except OSError:
+                continue
+            for d_ent in day_entries:
+                try:
+                    for f in os.scandir(d_ent.path):
+                        if not f.is_file() or not f.name.endswith(".jsonl"):
+                            continue
+                        try:
+                            st = f.stat()
+                        except OSError:
+                            continue
+                        if now - st.st_mtime <= max_age:
+                            files.append((st.st_mtime, Path(f.path)))
+                except OSError:
+                    continue
+    files.sort(key=lambda x: x[0], reverse=True)
+    return files
+
+
+def _find_last_codex_task_state(path: str, max_scan_bytes: int = 8 * 1024 * 1024) -> str:
+    """Fast backward scan for task_started/task_complete/turn_aborted when long logs push them past tail_bytes."""
+    try:
+        size = os.path.getsize(path)
+        if size <= 0:
+            return "unknown"
+        chunk_size = 262144
+        scanned = 0
+        pos = size
+        carry = b""
+        with open(path, "rb") as f:
+            while pos > 0 and scanned < max_scan_bytes:
+                read_len = min(chunk_size, pos)
+                pos -= read_len
+                f.seek(pos)
+                buf = f.read(read_len) + carry
+                scanned += read_len
+                lines = buf.splitlines()
+                if pos > 0 and lines:
+                    carry = lines[0]
+                    lines = lines[1:]
+                else:
+                    carry = b""
+                for raw_ln in reversed(lines):
+                    if (
+                        b"task_started" not in raw_ln
+                        and b"task_complete" not in raw_ln
+                        and b"turn_aborted" not in raw_ln
+                    ):
+                        continue
+                    try:
+                        o = json.loads(raw_ln.decode("utf-8", errors="ignore"))
+                    except Exception:
+                        continue
+                    if not isinstance(o, dict) or o.get("type") != "event_msg":
+                        continue
+                    p = o.get("payload")
+                    if not isinstance(p, dict):
+                        continue
+                    pt = p.get("type")
+                    if pt == "task_started":
+                        return "started"
+                    if pt == "task_complete":
+                        return "complete"
+                    if pt == "turn_aborted":
+                        return "aborted"
+    except OSError:
+        return "unknown"
+    return "unknown"
+
+
 def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = True) -> List[Dict[str, Any]]:
     app_brain = _resolve_agent_root("ANTIGRAVITY_APP_DATA_DIR", (".gemini", "antigravity")) / "brain"
     cli_brain = _resolve_agent_root("ANTIGRAVITY_CLI_DATA_DIR", (".gemini", "antigravity-cli")) / "brain"
@@ -538,7 +640,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
 
     items: List[Dict[str, Any]] = []
 
-    for idx, (mt, surface, conv_dir, tpath) in enumerate(deduped[:4]):
+    for idx, (mt, surface, conv_dir, tpath) in enumerate(deduped[:10]):
         head_lines, tail_lines = read_head_tail(str(tpath))
         headline = ""
         focus_title = ""
@@ -574,6 +676,12 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             t = o.get("type", "")
             last_type = t if isinstance(t, str) else ""
             if t == "USER_INPUT":
+                # New user turn starts: clear stale reasoning/tool text from prior completed turn
+                last_thinking = ""
+                last_tool = ""
+                last_tool_summary = ""
+                focus_title = ""
+                last_has_tool_call = False
                 c = o.get("content", "")
                 if isinstance(c, str):
                     g = redact_and_compress(c, 24)
@@ -668,8 +776,6 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             blind_title = _t(lang, "session_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
-            if len(items) >= 1:
-                continue
             state, tone, icon = "IDLE", "amber", "◌"
             display_title = redact_and_compress(base_headline, 28)
             meta = format_age(mt, now, lang)
@@ -704,7 +810,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             "ts": mt,
         })
 
-    return items
+    return _prioritize_agent_items(items, limit=3)
 
 
 # ---------- Source 2: Claude Code ----------
@@ -746,7 +852,7 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
     items: List[Dict[str, Any]] = []
     seen_titles = set()
 
-    for mt, path in candidates[:6]:
+    for mt, path in candidates[:16]:
         head_lines, tail_lines = read_head_tail(str(path))
         custom_title = ""
         cwd = ""
@@ -780,7 +886,9 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             if not isinstance(o, dict):
                 continue
             t = o.get("type", "")
-            if t in ("user", "assistant", "call-started", "tools-used", "system", "custom-title", "last-prompt"):
+            if t in ("user", "assistant", "call-started", "tools-used", "system", "last-prompt"):
+                last_event_type = t
+            elif t == "custom-title" and not last_event_type:
                 last_event_type = t
             if not cwd and isinstance(o.get("cwd"), str):
                 cwd = o["cwd"]
@@ -788,6 +896,22 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
                 entrypoint = o["entrypoint"]
             if t == "custom-title" and o.get("customTitle"):
                 custom_title = str(o["customTitle"])
+            elif t in ("user", "call-started", "tools-used"):
+                # A new user message or tool cycle re-opens the turn after a prior end_turn
+                assistant_stop = False
+                if t == "user":
+                    msg = o.get("message") or {}
+                    content = msg.get("content") if isinstance(msg, dict) else None
+                    is_tool_result_only = (
+                        isinstance(content, list)
+                        and len(content) > 0
+                        and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+                    )
+                    if not is_tool_result_only:
+                        last_thinking = ""
+                        last_midturn_text = ""
+                        last_tool_desc = ""
+                        last_tool = ""
             elif t == "assistant":
                 msg = o.get("message") or {}
                 if isinstance(msg, dict):
@@ -883,8 +1007,6 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             blind_title = _t(lang, "claude_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
-            if len(items) >= 1:
-                continue
             state, tone, icon = "IDLE", "amber", "◌"
             display_title = title_clean
             meta = format_age(mt, now, lang)
@@ -916,10 +1038,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             "priority": 95 if state == "RUN" else 55,
             "ts": mt,
         })
-        if len(items) >= 3:
-            break
 
-    return items
+    return _prioritize_agent_items(items, limit=3)
 
 
 # ---------- Source 3: Codex ----------
@@ -969,37 +1089,16 @@ def _extract_codex_summary_text(summary_field: Any) -> str:
 
 
 def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> List[Dict[str, Any]]:
-    sess_root = _codex_root() / "sessions"
-    if not sess_root.is_dir():
+    candidates = _find_recent_codex_session_files(now, MAX_AGE_SECONDS)
+    if not candidates:
         return []
 
-    today = datetime.now()
-    day_dirs = [
-        sess_root / f"{today.year:04d}" / f"{today.month:02d}" / f"{today.day:02d}",
-        sess_root / f"{(today - timedelta(days=1)).year:04d}" / f"{(today - timedelta(days=1)).month:02d}" / f"{(today - timedelta(days=1)).day:02d}",
-    ]
-
-    candidates: List[Tuple[float, Path]] = []
-    for d in day_dirs:
-        if not d.is_dir():
-            continue
-        try:
-            for f in os.scandir(d):
-                if not f.is_file() or not f.name.endswith(".jsonl"):
-                    continue
-                st = f.stat()
-                if now - st.st_mtime <= MAX_AGE_SECONDS:
-                    candidates.append((st.st_mtime, Path(f.path)))
-        except OSError:
-            continue
-
-    candidates.sort(key=lambda x: x[0], reverse=True)
     history_map = _load_codex_history_map()
 
     items: List[Dict[str, Any]] = []
     seen_ws: Dict[str, int] = {}
 
-    for mt, path in candidates[:12]:
+    for mt, path in candidates[:24]:
         head_lines, tail_lines = read_head_tail(str(path))
         cwd = ""
         session_id = ""
@@ -1009,6 +1108,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         last_reasoning_summary = ""
         last_agent_thought = ""
         task_state = "unknown"
+        saw_active_tail_activity = False
         first_user_msg = ""
 
         for ln in head_lines:
@@ -1059,11 +1159,16 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             if t == "event_msg":
                 if pt == "task_started":
                     task_state = "started"
+                    # Clear stale reasoning/phase from any previous completed turn
+                    last_phase = ""
+                    last_reasoning_summary = ""
+                    last_agent_thought = ""
                 elif pt == "task_complete":
                     task_state = "complete"
                 elif pt == "turn_aborted":
                     task_state = "aborted"
                 elif pt == "item_completed":
+                    saw_active_tail_activity = True
                     item = p.get("item") if isinstance(p.get("item"), dict) else {}
                     itype = item.get("type", "")
                     if itype == "CommandExecution":
@@ -1082,20 +1187,35 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                                     last_agent_thought = snip
                     elif itype == "FileChange":
                         last_phase = _t(lang, "phase_edit")
+                elif pt in ("token_count", "agent_reasoning"):
+                    saw_active_tail_activity = True
             elif t == "response_item":
                 if pt == "reasoning":
+                    saw_active_tail_activity = True
                     last_phase = _t(lang, "phase_reason")
                     rs = _extract_codex_summary_text(p.get("summary"))
                     if rs:
                         last_reasoning_summary = rs
                 elif pt == "message" and p.get("role") == "assistant":
+                    saw_active_tail_activity = True
                     for blk in (p.get("content") or []):
                         if isinstance(blk, dict) and blk.get("text"):
                             snip = extract_reasoning_snippet(str(blk["text"]), REASONING_SNIPPET_MAX)
                             if snip:
                                 last_agent_thought = snip
                 elif pt in ("custom_tool_call", "function_call"):
+                    saw_active_tail_activity = True
                     last_phase = tool_name_to_phase(str(p.get("name", "")), lang)
+                elif pt in ("custom_tool_call_output", "function_call_output"):
+                    saw_active_tail_activity = True
+
+        # If a long turn pushed task_started past the 96KB tail window, scan backwards to recover exact state
+        if task_state == "unknown":
+            recovered = _find_last_codex_task_state(str(path))
+            if recovered != "unknown":
+                task_state = recovered
+            elif saw_active_tail_activity:
+                task_state = "started"
 
         # An explicitly started Codex turn without task_complete/turn_aborted must not flip to DONE at 111s
         task_in_progress = task_state == "started"
@@ -1180,9 +1300,6 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 existing["action"] = action_obj
             continue
 
-        if len(items) >= 3:
-            continue
-
         is_reasoning = False
         if is_running:
             state, tone = "RUN", "amber"
@@ -1212,8 +1329,6 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             blind_title = _t(lang, "codex_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
-            if len(items) >= 1:
-                continue
             state, tone, icon = "IDLE", "amber", "◌"
             display_title = redact_and_compress(base_title, 30)
             meta = format_age(mt, now, lang)
@@ -1247,7 +1362,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 key = "codex_multi_thinking" if it.get("reasoning") else "codex_multi_active"
                 it["blindTitle"] = _t(lang, key, w=w)
 
-    return items
+    return _prioritize_agent_items(items, limit=3)
 
 
 # ---------- Source 4: Remaining Quota / Rate Limits (Codex · Antigravity · Claude) ----------
@@ -1317,8 +1432,22 @@ def _safe_ts(entry: Any) -> float:
     return 0.0
 
 
-def _normalize_cached_quota_entry(entry: Any, default_label: str) -> Optional[Dict[str, Any]]:
-    """Ensure cached quota entries always carry a valid label/text/minPct (prevents KeyError/ValueError)."""
+def _is_cache_fresh(entry: Any, now: float, ttl: float) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    ts = _safe_ts(entry)
+    if ts <= 0.0:
+        return False
+    age = now - ts
+    return -60.0 <= age < ttl
+
+
+def _normalize_cached_quota_entry(
+    entry: Any,
+    default_label: str,
+    now: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Ensure cached quota entries carry valid label/text/minPct and auto-clear expired reset windows."""
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
@@ -1326,6 +1455,31 @@ def _normalize_cached_quota_entry(entry: Any, default_label: str) -> Optional[Di
         return None
     out = dict(entry)
     out["label"] = str(entry.get("label") or default_label)
+
+    # Re-evaluate persisted 5h/7d reset timestamps so cached 0% alerts clear as soon as reset passes
+    windows = entry.get("windows")
+    if now is not None and isinstance(windows, dict):
+        fh = windows.get("5h") if isinstance(windows.get("5h"), dict) else None
+        sd = windows.get("7d") if isinstance(windows.get("7d"), dict) else None
+        fh_r: Optional[int] = None
+        sd_r: Optional[int] = None
+        if fh is not None and _clamp_pct(fh.get("rem")) is not None:
+            fh_reset = _parse_reset_timestamp(fh.get("resetsAt"))
+            fh_r = 100 if (fh_reset is not None and fh_reset <= now) else _clamp_pct(fh.get("rem"))
+        if sd is not None and _clamp_pct(sd.get("rem")) is not None:
+            sd_reset = _parse_reset_timestamp(sd.get("resetsAt"))
+            sd_r = 100 if (sd_reset is not None and sd_reset <= now) else _clamp_pct(sd.get("rem"))
+        vals = [v for v in (fh_r, sd_r) if v is not None]
+        if vals:
+            if fh_r is not None and sd_r is not None:
+                out["text"] = f"{fh_r}%/{sd_r}%"
+            elif fh_r is not None:
+                out["text"] = f"{fh_r}%(5h)"
+            else:
+                out["text"] = f"{sd_r}%(7d)"
+            out["minPct"] = min(vals)
+            return out
+
     raw_min = out.get("minPct")
     if type(raw_min) in (int, float) and math.isfinite(raw_min):
         out["minPct"] = max(0, min(100, int(round(raw_min))))
@@ -1336,25 +1490,9 @@ def _normalize_cached_quota_entry(entry: Any, default_label: str) -> Optional[Di
 
 def _read_codex_quota_passive(now: float) -> Optional[Dict[str, Any]]:
     """Read remaining Codex rate_limits directly from the newest local session JSONL (0 network)."""
-    sess_root = _codex_root() / "sessions"
-    if not sess_root.is_dir():
+    files = _find_recent_codex_session_files(now, max_age=7 * 86400)
+    if not files:
         return None
-    today = datetime.now()
-    day_dirs = [
-        sess_root / f"{today.year:04d}" / f"{today.month:02d}" / f"{today.day:02d}",
-        sess_root / f"{(today - timedelta(days=1)).year:04d}" / f"{(today - timedelta(days=1)).month:02d}" / f"{(today - timedelta(days=1)).day:02d}",
-    ]
-    files: List[Tuple[float, Path]] = []
-    for d in day_dirs:
-        if not d.is_dir():
-            continue
-        try:
-            for f in os.scandir(d):
-                if f.is_file() and f.name.endswith(".jsonl"):
-                    files.append((f.stat().st_mtime, Path(f.path)))
-        except OSError:
-            continue
-    files.sort(key=lambda x: x[0], reverse=True)
 
     for _, path in files[:6]:
         _, tail = read_head_tail(str(path), head_bytes=0, tail_bytes=98304)
@@ -1410,6 +1548,8 @@ def _parse_agy_usage_response(resp_text: str, now: Optional[float] = None) -> Op
         return None
     five_h: Optional[int] = None
     weekly: Optional[int] = None
+    five_h_reset: Optional[float] = None
+    weekly_reset: Optional[float] = None
     for ln in resp_text.splitlines():
         cols = [c.strip() for c in ln.split("\t")]
         if len(cols) < 3:
@@ -1418,15 +1558,18 @@ def _parse_agy_usage_response(resp_text: str, now: Optional[float] = None) -> Op
         if not pct_s.isdigit():
             continue
         pct = max(0, min(100, int(pct_s)))
-        if now is not None and len(cols) >= 4:
-            reset_ts = _parse_reset_timestamp(cols[3])
-            if reset_ts is not None and reset_ts <= now:
-                pct = 100
+        reset_ts = _parse_reset_timestamp(cols[3]) if len(cols) >= 4 else None
+        if now is not None and reset_ts is not None and reset_ts <= now:
+            pct = 100
         if "gemini" in group or (five_h is None and weekly is None):
             if "five hour" in metric or "5" in metric:
-                five_h = pct if five_h is None else min(five_h, pct)
+                if five_h is None or pct < five_h:
+                    five_h = pct
+                    five_h_reset = reset_ts
             elif "week" in metric:
-                weekly = pct if weekly is None else min(weekly, pct)
+                if weekly is None or pct < weekly:
+                    weekly = pct
+                    weekly_reset = reset_ts
     vals = [v for v in (five_h, weekly) if v is not None]
     if not vals:
         return None
@@ -1436,14 +1579,19 @@ def _parse_agy_usage_response(resp_text: str, now: Optional[float] = None) -> Op
         text = f"{five_h}%(5h)"
     else:
         text = f"{weekly}%(7d)"
-    return {"label": "AGY", "text": text, "minPct": min(vals)}
+    windows: Dict[str, Any] = {}
+    if five_h is not None:
+        windows["5h"] = {"rem": five_h, "resetsAt": five_h_reset}
+    if weekly is not None:
+        windows["7d"] = {"rem": weekly, "resetsAt": weekly_reset}
+    return {"label": "AGY", "text": text, "minPct": min(vals), "windows": windows}
 
 
 def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
     """Read Antigravity quota via official `agy usage --json`, cached for 5 minutes."""
-    cached = _normalize_cached_quota_entry(cache.get("antigravity"), "AGY")
+    cached = _normalize_cached_quota_entry(cache.get("antigravity"), "AGY", now=now)
     raw_cached = cache.get("antigravity")
-    if isinstance(raw_cached, dict) and now - _safe_ts(raw_cached) < AGY_QUOTA_TTL:
+    if _is_cache_fresh(raw_cached, now, AGY_QUOTA_TTL):
         return cached, False
     if HOME != Path.home():
         return None, False
@@ -1527,11 +1675,11 @@ def _format_claude_quota(
     sd_u = _clamp_pct(seven_d_used)
     fh_r = (100 - fh_u) if fh_u is not None else None
     sd_r = (100 - sd_u) if sd_u is not None else None
+    fh_reset = _parse_reset_timestamp(five_h_resets_at)
+    sd_reset = _parse_reset_timestamp(seven_d_resets_at)
     if now is not None:
-        fh_reset = _parse_reset_timestamp(five_h_resets_at)
         if fh_r is not None and fh_reset is not None and fh_reset <= now:
             fh_r = 100
-        sd_reset = _parse_reset_timestamp(seven_d_resets_at)
         if sd_r is not None and sd_reset is not None and sd_reset <= now:
             sd_r = 100
     vals = [v for v in (fh_r, sd_r) if v is not None]
@@ -1543,7 +1691,12 @@ def _format_claude_quota(
         text = f"{fh_r}%(5h)"
     else:
         text = f"{sd_r}%(7d)"
-    return {"label": "CLAUDE", "text": text, "minPct": min(vals)}
+    windows: Dict[str, Any] = {}
+    if fh_r is not None:
+        windows["5h"] = {"rem": fh_r, "resetsAt": fh_reset}
+    if sd_r is not None:
+        windows["7d"] = {"rem": sd_r, "resetsAt": sd_reset}
+    return {"label": "CLAUDE", "text": text, "minPct": min(vals), "windows": windows}
 
 
 def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
@@ -1554,8 +1707,8 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
         return passive, False
 
     raw_cached = cache.get("claude")
-    cached = _normalize_cached_quota_entry(raw_cached, "CLAUDE")
-    if isinstance(raw_cached, dict) and now - _safe_ts(raw_cached) < CLAUDE_QUOTA_TTL:
+    cached = _normalize_cached_quota_entry(raw_cached, "CLAUDE", now=now)
+    if _is_cache_fresh(raw_cached, now, CLAUDE_QUOTA_TTL):
         return cached, False
     if HOME != Path.home():
         return None, False
@@ -1696,15 +1849,15 @@ def collect_quota(now: float, lang: str = "en", non_blocking: bool = False) -> L
 
     if non_blocking:
         raw_agy = cache.get("antigravity")
-        agy_stale = not (isinstance(raw_agy, dict) and now - _safe_ts(raw_agy) < AGY_QUOTA_TTL)
-        agy_q = _normalize_cached_quota_entry(raw_agy, "AGY")
+        agy_stale = not _is_cache_fresh(raw_agy, now, AGY_QUOTA_TTL)
+        agy_q = _normalize_cached_quota_entry(raw_agy, "AGY", now=now)
 
         cl_q = _read_claude_passive_quota(now)
         cl_stale = False
         if cl_q is None:
             raw_cl = cache.get("claude")
-            cl_stale = not (isinstance(raw_cl, dict) and now - _safe_ts(raw_cl) < CLAUDE_QUOTA_TTL)
-            cl_q = _normalize_cached_quota_entry(raw_cl, "CLAUDE")
+            cl_stale = not _is_cache_fresh(raw_cl, now, CLAUDE_QUOTA_TTL)
+            cl_q = _normalize_cached_quota_entry(raw_cl, "CLAUDE", now=now)
 
         if agy_stale or cl_stale:
             _trigger_async_quota_refresh(now)
@@ -1982,7 +2135,7 @@ def collect_all(
         items.extend(collect_custom(now, norm_lang))
 
     items.sort(key=lambda x: (
-        1 if x.get("state") in ("RUN", "ERR") else 0,
+        2 if x.get("state") == "ERR" else (1 if x.get("state") == "RUN" or x.get("source") == "custom" else 0),
         x.get("priority", 0),
         x.get("ts", 0),
     ), reverse=True)

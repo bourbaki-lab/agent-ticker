@@ -244,7 +244,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         saveAndApply()
-        repushLatestFeed()
+        if !needsRefresh {
+            repushLatestFeed()
+        }
         if shouldPromptDownload {
             translator.requestLanguagePackDownload(
                 anchorWindow: settingsWindow.currentWindow,

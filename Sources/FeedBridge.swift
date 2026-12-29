@@ -6,7 +6,7 @@ struct FeedStats {
     let alerts: Int
 }
 
-struct FeedFetchOptions {
+struct FeedFetchOptions: Equatable {
     let sources: [String]
     let lang: String
     let reasoning: Bool
@@ -19,6 +19,7 @@ final class FeedBridge {
     private var isFetching = false
     private var isStopped = false
     private var options = FeedFetchOptions(sources: TickerConfig.validSources, lang: "en", reasoning: true)
+    private(set) var optionsGeneration: UInt64 = 0
     private var pushPort: Int = 0
     private var pushServerProcess: Process?
     private var activeSubprocess: Process?
@@ -68,6 +69,7 @@ final class FeedBridge {
         stateLock.lock()
         isStopped = false
         self.options = options
+        self.optionsGeneration &+= 1
         self.pushPort = pushPort
         stateLock.unlock()
 
@@ -81,9 +83,37 @@ final class FeedBridge {
     }
 
     func updateOptions(_ newOptions: FeedFetchOptions) {
+        var taskToCancel: URLSessionDataTask?
+        var subToTerminate: Process?
+
         stateLock.lock()
+        let changed = (options != newOptions)
         options = newOptions
+        if changed {
+            optionsGeneration &+= 1
+            taskToCancel = activeDataTask
+            activeDataTask = nil
+            subToTerminate = activeSubprocess
+            activeSubprocess = nil
+        }
         stateLock.unlock()
+
+        taskToCancel?.cancel()
+        if let sub = subToTerminate, sub.isRunning {
+            sub.terminate()
+        }
+    }
+
+    func currentGeneration() -> UInt64 {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return optionsGeneration
+    }
+
+    func isGenerationCurrent(_ generation: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !isStopped && optionsGeneration == generation
     }
 
     func refreshNow(options newOptions: FeedFetchOptions? = nil) {
@@ -118,10 +148,10 @@ final class FeedBridge {
         }
     }
 
-    private func snapshotOptionsAndPort() -> (FeedFetchOptions, Int, Bool) {
+    private func snapshotOptionsAndPort() -> (FeedFetchOptions, Int, Bool, UInt64) {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return (options, pushPort, isStopped)
+        return (options, pushPort, isStopped, optionsGeneration)
     }
 
     /// Ensures the resident localhost collector daemon is running. Returns true if freshly spawned.
@@ -194,7 +224,7 @@ final class FeedBridge {
         let attempts = allowWarmupRetry ? 4 : 1
 
         for attempt in 0..<attempts {
-            let (_, _, stopped) = snapshotOptionsAndPort()
+            let (_, _, stopped, _) = snapshotOptionsAndPort()
             if stopped { return nil }
 
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.0)
@@ -310,7 +340,7 @@ final class FeedBridge {
         isFetching = true
         defer { isFetching = false }
 
-        let (opt, port, stopped) = snapshotOptionsAndPort()
+        let (opt, port, stopped, fetchGen) = snapshotOptionsAndPort()
         guard !stopped else { return }
 
         var data: Data?
@@ -332,15 +362,14 @@ final class FeedBridge {
                 stateLock.unlock()
             } else {
                 stateLock.lock()
-                if freshlySpawned || !daemonAlive {
+                if (freshlySpawned || !daemonAlive) && optionsGeneration == fetchGen {
                     consecutiveDaemonFailures = min(consecutiveDaemonFailures + 1, 6)
                 }
                 stateLock.unlock()
             }
         }
         if data == nil {
-            let (_, _, stillStopped) = snapshotOptionsAndPort()
-            guard !stillStopped else { return }
+            guard isGenerationCurrent(fetchGen) else { return }
             if let subData = fetchViaSubprocess(options: opt),
                let obj = try? JSONSerialization.jsonObject(with: subData) as? [String: Any] {
                 data = subData
@@ -348,7 +377,9 @@ final class FeedBridge {
             }
         }
 
-        guard let payloadData = data,
+        // Drop stale in-flight feed if settings changed before completion
+        guard isGenerationCurrent(fetchGen),
+              let payloadData = data,
               let obj = parsedObj,
               !payloadData.isEmpty,
               let jsonStr = String(data: payloadData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -367,7 +398,8 @@ final class FeedBridge {
         }
 
         DispatchQueue.main.async { [weak self] in
-            self?.onFeedUpdate?(jsonStr, stats)
+            guard let self = self, self.isGenerationCurrent(fetchGen) else { return }
+            self.onFeedUpdate?(jsonStr, stats)
         }
     }
 }
