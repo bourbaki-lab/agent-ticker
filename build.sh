@@ -74,8 +74,20 @@ SWIFT
 echo "[4/4] Installing CLI helper ~/.local/bin/agent-ticker..."
 mkdir -p "$HOME/.local/bin"
 {
-  printf '#!/bin/bash\nset -euo pipefail\nAPP=%q\n' "$APP_BUNDLE"
+  printf '#!/bin/bash\nset -euo pipefail\nAPP_DEFAULT=%q\n' "$APP_BUNDLE"
   cat <<'EOF'
+if [[ -n "${AGENT_TICKER_APP:-}" && -d "$AGENT_TICKER_APP" ]]; then
+  APP="$AGENT_TICKER_APP"
+elif [[ -d "/Applications/AgentTicker.app" ]]; then
+  APP="/Applications/AgentTicker.app"
+elif [[ -d "$HOME/Applications/AgentTicker.app" ]]; then
+  APP="$HOME/Applications/AgentTicker.app"
+elif [[ -d "$APP_DEFAULT" ]]; then
+  APP="$APP_DEFAULT"
+else
+  echo "AgentTicker.app not found in /Applications, ~/Applications, or $APP_DEFAULT" >&2
+  exit 1
+fi
 COLLECTOR="$APP/Contents/Resources/collector.py"
 
 case "${1:-open}" in

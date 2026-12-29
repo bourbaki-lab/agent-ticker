@@ -49,12 +49,40 @@ struct TranslatorTestMain {
         precondition(ReasoningTranslator.restoreEllipsis("파서 할당 병목 확인 중", hadEllipsis: true) == "파서 할당 병목 확인 중…")
         precondition(ReasoningTranslator.restoreEllipsis("파서 할당 병목 확인 완료.", hadEllipsis: true) == "파서 할당 병목 확인 완료.")
 
-        // 4. Blind Mode & English target language bypass translation completely
+        // 4. Privacy gates & explicit EN -> KO toggle behavior
         let tr = ReasoningTranslator()
-        let sample = #"{"items":[{"id":"agy-1","reasoning":true,"title":"Checking concurrent feed locking across monitors"}]}"#
+        tr.storeCachedTranslation(
+            source: "Checking concurrent feed locking across monitors",
+            translated: "모니터 간 동시 피드 잠금 점검 중"
+        )
+        let sample = #"{"items":[{"id":"agy-1","source":"antigravity","reasoning":true,"title":"Checking concurrent feed locking across monitors"}]}"#
+        // Blind Mode & disabled toggle must strictly bypass translation
         precondition(tr.applyTranslations(toFeedJSON: sample, enabled: true, blindMode: true, targetLang: "ko") == sample)
-        precondition(tr.applyTranslations(toFeedJSON: sample, enabled: true, blindMode: false, targetLang: "en") == sample)
         precondition(tr.applyTranslations(toFeedJSON: sample, enabled: false, blindMode: false, targetLang: "ko") == sample)
+        // Explicit EN -> KO toggle works in BOTH Korean and English UI languages
+        let translatedKoUI = tr.applyTranslations(toFeedJSON: sample, enabled: true, blindMode: false, targetLang: "ko")
+        precondition(translatedKoUI.contains("모니터 간 동시 피드 잠금 점검 중"), "expected KO UI translation")
+        let translatedEnUI = tr.applyTranslations(toFeedJSON: sample, enabled: true, blindMode: false, targetLang: "en")
+        precondition(translatedEnUI.contains("모니터 간 동시 피드 잠금 점검 중"), "expected EN UI translation when explicitly enabled")
+
+        // 5. Batch timeout puts timed-out items on cooldown (never re-queues infinitely) & prunes expired keys
+        let tr2 = ReasoningTranslator()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        tr2.setFailedCooldownForTesting("stale phrase", until: t0.addingTimeInterval(-10))
+        tr2.seedActiveBatchForTesting(["Hanging sentence one", "Hanging sentence two"])
+        tr2.handleBatchTimeout(now: t0)
+        precondition(!tr2.isBatchActive, "batch must be inactive after timeout")
+        precondition(tr2.activeBatch.isEmpty, "activeBatch must clear on timeout")
+        precondition(tr2.inFlight.isEmpty, "inFlight must clear on timeout")
+        precondition(tr2.pendingQueue.isEmpty, "timed-out items must NOT immediately re-enter pendingQueue")
+        precondition(tr2.failedCooldown["stale phrase"] == nil, "expired cooldown must be pruned")
+        precondition(tr2.failedCooldown["Hanging sentence one"] != nil, "timed-out item 1 must enter cooldown")
+        precondition(tr2.failedCooldown["Hanging sentence two"] != nil, "timed-out item 2 must enter cooldown")
+        precondition(tr2.consecutiveTimeouts == 1, "consecutiveTimeouts should increment")
+
+        // Prune expires cooldowns once past deadline
+        tr2.pruneExpiredCooldowns(now: t0.addingTimeInterval(600))
+        precondition(tr2.failedCooldown.isEmpty, "all expired cooldowns should be pruned")
         print("TRANSLATOR_UNIT_OK")
     }
 }

@@ -569,12 +569,22 @@
             dotEl.remove();
           }
           const titleEl = node.querySelector(".item-title");
-          const metaEl = node.querySelector(".item-meta");
+          let metaEl = node.querySelector(".item-meta");
           const tagEl = node.querySelector(".item-tag");
           const title = state.blindMode ? (it.blindTitle || "") : it.title;
           const meta = state.blindMode ? (it.blindMeta || "") : it.meta;
           if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
-          if (metaEl) metaEl.textContent = meta ? `[${meta}]` : "";
+          if (meta) {
+            if (!metaEl) {
+              metaEl = document.createElement("span");
+              metaEl.className = "item-meta";
+              node.appendChild(metaEl);
+            }
+            const metaText = `[${meta}]`;
+            if (metaEl.textContent !== metaText) metaEl.textContent = metaText;
+          } else if (metaEl) {
+            metaEl.remove();
+          }
           const tagPrefix = it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : "");
           if (tagEl) tagEl.textContent = tagPrefix + (it.tag || "");
         });
@@ -683,16 +693,30 @@
 
       updateFeed(payload) {
         if (!payload || !Array.isArray(payload.items)) return;
-        const sig = JSON.stringify(payload.items.map((x) => [x.id, x.tag, x.state, x.tone, !!x.reasoning, x.title, x.meta]));
+        const sig = JSON.stringify(payload.items.map((x) => [
+          x.id, x.tag, x.state, x.tone, !!x.reasoning,
+          x.title || "", x.meta || "",
+          x.blindTitle || "", x.blindMeta || "",
+          x.action || null
+        ]));
         if (sig === state.renderedSignature) return;
         state.renderedSignature = sig;
         state.pendingItems = null;
 
+        const prevIds = new Set(state.items.map((x) => x.id));
+        const hasNewUrgent = payload.items.some(
+          (x) => !prevIds.has(x.id) && (x.state === "ERR" || x.source === "custom")
+        );
+
         if (!state.items.length) {
           renderImmediate(payload.items);
         } else if (!updateInPlaceIfSameIds(payload.items)) {
-          // If items list changed: queue for seamless wrap, or swap immediately if hovering/near start
-          if (state.offsetX < 40 || state.setWidth === 0) {
+          // Immediately surface newly arrived ERR alerts / short-TTL custom pushes so they never expire before wrap
+          if (hasNewUrgent) {
+            state.offsetX = 0;
+            track.style.transform = "translate3d(0px, 0, 0)";
+            renderImmediate(payload.items);
+          } else if (state.offsetX < 40 || state.setWidth === 0) {
             renderImmediate(payload.items);
           } else {
             state.pendingItems = payload.items;

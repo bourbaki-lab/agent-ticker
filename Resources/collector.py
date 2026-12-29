@@ -24,6 +24,7 @@ import threading
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timedelta
@@ -42,7 +43,9 @@ _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 
 MAX_AGE_SECONDS = 6 * 3600
 ACTIVE_WINDOW_SECONDS = 110
+LONG_RUNNING_GRACE_SECONDS = 15 * 60
 RECENT_DONE_SECONDS = 35 * 60
+VALID_SOURCES = ("antigravity", "claude", "codex", "quota", "system", "custom")
 
 # ---------- Bilingual Strings (EN / KO) ----------
 
@@ -161,29 +164,29 @@ _PATH_PATTERNS = [
 _SECRET_PATTERNS = [
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)", re.IGNORECASE),
     re.compile(r"-----BEGIN [A-Z0-9 ]*KEY-----", re.IGNORECASE),
-    re.compile(r"\b(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{12,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b"),
-    re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{12,}\b"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]+)?\b"),
-    re.compile(r"\b(?:Authorization\s*:\s*)?Bearer\s+[A-Za-z0-9._\-]{8,}\b", re.IGNORECASE),
-    re.compile(r"\b[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|AUTH)[A-Z0-9_]*\s*[:=]\s*\S+", re.IGNORECASE),
-    re.compile(r"\b\d{6}-[1-4]\d{6}\b"),
-    re.compile(r"\b[A-Fa-f0-9]{28,}\b"),
-    re.compile(r"\b[A-Za-z0-9+/]{36,}={0,2}\b"),
+    re.compile(r"(?<![A-Za-z0-9_\-])(?:sk|pk|rk)[-_][A-Za-z0-9_\-]{12,}(?![A-Za-z0-9_\-])"),
+    re.compile(r"(?<![A-Za-z0-9_\-])AIza[0-9A-Za-z\-_]{20,}(?![A-Za-z0-9_\-])"),
+    re.compile(r"(?<![A-Za-z0-9_\-])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}(?![A-Za-z0-9])"),
+    re.compile(r"(?<![A-Za-z0-9_\-])xox[baprs]-[A-Za-z0-9\-]{12,}(?![A-Za-z0-9\-])"),
+    re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])"),
+    re.compile(r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]+)?(?![A-Za-z0-9_\-])"),
+    re.compile(r"(?<![A-Za-z0-9_])(?:Authorization\s*:\s*)?Bearer\s+[A-Za-z0-9._\-]{8,}(?![A-Za-z0-9._\-])", re.IGNORECASE),
+    re.compile(r"(?<![A-Za-z0-9_])[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|AUTH)[A-Z0-9_]*\s*[:=]\s*\S+", re.IGNORECASE),
+    re.compile(r"(?<!\d)\d{6}-[1-4]\d{6}(?!\d)"),
+    re.compile(r"(?<![A-Fa-f0-9])[A-Fa-f0-9]{28,}(?![A-Fa-f0-9])"),
+    re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{36,}={0,2}(?![A-Za-z0-9+/=])"),
 ]
 
 _PII_AND_NOISE_PATTERNS = [
     re.compile(r"```[\s\S]*?```"),
     re.compile(r"`[^`]{24,}`"),
     re.compile(r"https?://\S+"),
-    re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
-    re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"),
-    re.compile(r"\b01[016789]-?\d{3,4}-?\d{4}\b"),
+    re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9\-])"),
+    re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?!\d)"),
+    re.compile(r"(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)"),
     re.compile(r"</?[A-Za-z_][A-Za-z0-9_\-]*[^>]*>"),
     re.compile(r"\[Image:[^\]]*\]"),
-    re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE),
+    re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Fa-f])", re.IGNORECASE),
 ]
 
 _LEADING_FLUFF = re.compile(
@@ -836,13 +839,24 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
         is_cli = bool(ep_low) and ("desktop" not in ep_low) and ("cli" in ep_low)
         surface = "cli" if is_cli else "desktop"
 
-        dedupe_key = f"{surface}:{title_clean.lower()}"
+        norm_cwd = ""
+        if cwd:
+            try:
+                norm_cwd = unicodedata.normalize("NFC", os.path.realpath(cwd) if os.path.exists(cwd) else os.path.normpath(cwd)).lower()
+            except OSError:
+                norm_cwd = unicodedata.normalize("NFC", os.path.normpath(cwd)).lower()
+
+        dedupe_key = f"{surface}:{norm_cwd}:{title_clean.lower()}"
         if dedupe_key in seen_titles:
             continue
         seen_titles.add(dedupe_key)
 
-        is_running = (now - mt <= ACTIVE_WINDOW_SECONDS) and (not assistant_stop or last_event_type in ("user", "call-started", "tools-used"))
-        is_recent_done = (not is_running) and (now - mt <= RECENT_DONE_SECONDS)
+        claude_open_turn = (not assistant_stop) and (last_event_type in ("user", "call-started", "tools-used", "assistant"))
+        is_running = (
+            (claude_open_turn and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
+            or ((not claude_open_turn) and (now - mt <= ACTIVE_WINDOW_SECONDS) and (not assistant_stop))
+        )
+        is_recent_done = (not is_running) and (not claude_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
         is_reasoning = False
 
         if is_running:
@@ -1083,7 +1097,12 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 elif pt in ("custom_tool_call", "function_call"):
                     last_phase = tool_name_to_phase(str(p.get("name", "")), lang)
 
-        is_running = (now - mt <= ACTIVE_WINDOW_SECONDS) and task_state not in ("complete", "aborted")
+        # An explicitly started Codex turn without task_complete/turn_aborted must not flip to DONE at 111s
+        task_in_progress = task_state == "started"
+        is_running = (
+            (task_in_progress and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
+            or (task_state == "unknown" and (now - mt <= ACTIVE_WINDOW_SECONDS))
+        )
         thought = last_reasoning_summary or last_agent_thought
 
         orig_low = originator.lower()
@@ -1094,25 +1113,26 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         surface = "cli" if is_cli else "desktop"
 
         ws = clean_workspace_name(cwd)
-        ws_key = f"{surface}:{ws or f'sess-{session_id[:6]}'}"
-        if ws_key in seen_ws:
-            existing = items[seen_ws[ws_key]]
-            existing["_workers"] = existing.get("_workers", 1) + 1
-            if is_running and existing["state"] != "RUN":
-                existing["state"] = "RUN"
-                existing["tone"] = "amber"
-                existing["icon"] = "💭" if (reasoning_mode and thought) else "●"
-                existing["reasoning"] = bool(reasoning_mode and thought)
-                existing["meta"] = last_phase or _t(lang, "running")
-            if is_running and reasoning_mode and thought and not existing.get("reasoning"):
-                existing["title"] = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
-                existing["icon"] = "💭"
-                existing["reasoning"] = True
-                existing["blindMeta"] = "THINKING"
-            continue
+        norm_cwd = ""
+        if cwd:
+            try:
+                norm_cwd = unicodedata.normalize("NFC", os.path.realpath(cwd) if os.path.exists(cwd) else os.path.normpath(cwd)).lower()
+            except OSError:
+                norm_cwd = unicodedata.normalize("NFC", os.path.normpath(cwd)).lower()
+        ws_identity = norm_cwd or (ws.lower() if ws else f"sess-{session_id[:6]}")
+        ws_key = f"{surface}:{ws_identity}"
 
-        if len(items) >= 3:
-            continue
+        codex_uuid = session_id if _UUID_RE.match(session_id) else ""
+        base_tag = "CODEX CLI" if is_cli else "CODEX"
+        action_obj = {
+            "type": "session" if codex_uuid else "app",
+            "provider": "codex",
+            "surface": surface,
+            "sessionId": codex_uuid,
+            "target": TERMINAL_FALLBACKS[0] if is_cli else "Codex",
+            "windowHint": ws,
+            "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else (["ChatGPT"] + list(TERMINAL_FALLBACKS)),
+        }
 
         gist = history_map.get(session_id, "") or first_user_msg
         if ws and gist and ws.lower() not in gist.lower() and len(gist) <= 16:
@@ -1124,6 +1144,44 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             base_title = gist
         else:
             base_title = f"Codex · {last_phase or _t(lang, 'codex_fallback')}"
+
+        if ws_key in seen_ws:
+            existing = items[seen_ws[ws_key]]
+            existing["_workers"] = existing.get("_workers", 1) + 1
+            if is_running and existing["state"] != "RUN":
+                existing["id"] = f"codex-{(session_id or path.stem)[:8]}"
+                existing["state"] = "RUN"
+                existing["tone"] = "amber"
+                existing["priority"] = 90
+                existing["ts"] = mt
+                existing["action"] = action_obj
+                if reasoning_mode and thought:
+                    existing["title"] = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
+                    existing["icon"] = "💭"
+                    existing["reasoning"] = True
+                    existing["meta"] = last_phase or _t(lang, "thinking")
+                    existing["blindMeta"] = "THINKING"
+                else:
+                    existing["title"] = redact_and_compress(base_title, 30)
+                    existing["icon"] = "●"
+                    existing["reasoning"] = False
+                    existing["meta"] = last_phase or _t(lang, "running")
+                    existing["blindMeta"] = "ACTIVE"
+            elif is_running and reasoning_mode and thought and not existing.get("reasoning"):
+                existing["id"] = f"codex-{(session_id or path.stem)[:8]}"
+                existing["title"] = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
+                existing["icon"] = "💭"
+                existing["reasoning"] = True
+                existing["meta"] = last_phase or _t(lang, "thinking")
+                existing["blindMeta"] = "THINKING"
+                existing["action"] = action_obj
+                existing["ts"] = mt
+            elif is_running and existing["state"] == "RUN" and existing["action"].get("type") != "session" and action_obj.get("type") == "session":
+                existing["action"] = action_obj
+            continue
+
+        if len(items) >= 3:
+            continue
 
         is_reasoning = False
         if is_running:
@@ -1147,7 +1205,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             meta = f"{_t(lang, 'aborted')} · {format_age(mt, now, lang)}"
             blind_title = _t(lang, "codex_aborted", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
-        elif now - mt <= RECENT_DONE_SECONDS:
+        elif task_state != "started" and now - mt <= RECENT_DONE_SECONDS:
             state, tone, icon = "DONE", "green", "✓"
             display_title = redact_and_compress(base_title, 30)
             meta = format_age(mt, now, lang)
@@ -1163,8 +1221,6 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             blind_meta = format_age_blind(mt, now)
 
         seen_ws[ws_key] = len(items)
-        codex_uuid = session_id if _UUID_RE.match(session_id) else ""
-        base_tag = "CODEX CLI" if is_cli else "CODEX"
         items.append({
             "id": f"codex-{(session_id or path.stem)[:8]}",
             "source": "codex",
@@ -1177,15 +1233,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             "meta": meta,
             "blindTitle": blind_title,
             "blindMeta": blind_meta,
-            "action": {
-                "type": "session" if codex_uuid else "app",
-                "provider": "codex",
-                "surface": surface,
-                "sessionId": codex_uuid,
-                "target": TERMINAL_FALLBACKS[0] if is_cli else "Codex",
-                "windowHint": ws,
-                "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else (["ChatGPT"] + list(TERMINAL_FALLBACKS)),
-            },
+            "action": action_obj,
             "priority": 90 if state == "RUN" else 50,
             "ts": mt,
             "_workers": 1,
@@ -1204,6 +1252,12 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
 
 # ---------- Source 4: Remaining Quota / Rate Limits (Codex · Antigravity · Claude) ----------
 
+_QUOTA_REFRESH_LOCK = threading.Lock()
+_QUOTA_REFRESH_INFLIGHT = False
+_QUOTA_LAST_ASYNC_ATTEMPT = 0.0
+_QUOTA_ASYNC_MIN_INTERVAL = 15.0
+
+
 def _load_quota_cache() -> Dict[str, Any]:
     if not QUOTA_CACHE_PATH.is_file() or QUOTA_CACHE_PATH.is_symlink():
         return {}
@@ -1216,7 +1270,18 @@ def _load_quota_cache() -> Dict[str, Any]:
 
 def _save_quota_cache(cache: Dict[str, Any]) -> None:
     try:
-        _atomic_write_private_json(QUOTA_CACHE_PATH, cache)
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(STATE_DIR, 0o700)
+        except OSError:
+            pass
+        lock_path = STATE_DIR / ".quota.lock"
+        with open(lock_path, "a+") as lock_f:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+            try:
+                _atomic_write_private_json(QUOTA_CACHE_PATH, cache)
+            finally:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
     except Exception:
         pass
 
@@ -1225,6 +1290,35 @@ def _clamp_pct(val: Any) -> Optional[int]:
     if type(val) not in (int, float) or not math.isfinite(val):
         return None
     return max(0, min(100, int(round(val))))
+
+
+def _parse_reset_timestamp(val: Any) -> Optional[float]:
+    """Parse Unix seconds/millis or ISO-8601 UTC reset timestamp."""
+    if type(val) in (int, float) and math.isfinite(val) and val > 0:
+        return float(val) / 1000.0 if float(val) > 1e12 else float(val)
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        try:
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            return datetime.fromisoformat(s).timestamp()
+        except Exception:
+            return None
+    return None
+
+
+def _normalize_cached_quota_entry(entry: Any, default_label: str) -> Optional[Dict[str, Any]]:
+    """Ensure cached quota entries always carry a valid label/text/minPct (prevents KeyError)."""
+    if not isinstance(entry, dict):
+        return None
+    text = entry.get("text")
+    if not isinstance(text, str) or not text:
+        return None
+    out = dict(entry)
+    out["label"] = str(entry.get("label") or default_label)
+    if type(out.get("minPct")) not in (int, float):
+        out["minPct"] = 100
+    return out
 
 
 def _read_codex_quota_passive(now: float) -> Optional[Dict[str, Any]]:
@@ -1272,7 +1366,11 @@ def _read_codex_quota_passive(now: float) -> Optional[Dict[str, Any]]:
                 used = _clamp_pct(w.get("used_percent"))
                 if used is None:
                     continue
-                rem = max(0, 100 - used)
+                reset_ts = _parse_reset_timestamp(w.get("resets_at"))
+                if reset_ts is not None and reset_ts <= now:
+                    rem = 100
+                else:
+                    rem = max(0, 100 - used)
                 mins = w.get("window_minutes")
                 label = "5h" if mins == 300 else ("7d" if mins == 10080 else (f"{int(mins // 60)}h" if type(mins) in (int, float) and mins >= 60 else ""))
                 windows.append((label, rem))
@@ -1294,7 +1392,7 @@ def _find_agy_bin() -> Optional[str]:
     return None
 
 
-def _parse_agy_usage_response(resp_text: str) -> Optional[Dict[str, Any]]:
+def _parse_agy_usage_response(resp_text: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
     if not resp_text:
         return None
     five_h: Optional[int] = None
@@ -1307,6 +1405,10 @@ def _parse_agy_usage_response(resp_text: str) -> Optional[Dict[str, Any]]:
         if not pct_s.isdigit():
             continue
         pct = max(0, min(100, int(pct_s)))
+        if now is not None and len(cols) >= 4:
+            reset_ts = _parse_reset_timestamp(cols[3])
+            if reset_ts is not None and reset_ts <= now:
+                pct = 100
         if "gemini" in group or (five_h is None and weekly is None):
             if "five hour" in metric or "5" in metric:
                 five_h = pct if five_h is None else min(five_h, pct)
@@ -1326,27 +1428,37 @@ def _parse_agy_usage_response(resp_text: str) -> Optional[Dict[str, Any]]:
 
 def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
     """Read Antigravity quota via official `agy usage --json`, cached for 5 minutes."""
-    cached = cache.get("antigravity")
-    if isinstance(cached, dict) and now - float(cached.get("ts", 0)) < AGY_QUOTA_TTL:
-        return (cached if cached.get("text") else None), False
+    cached = _normalize_cached_quota_entry(cache.get("antigravity"), "AGY")
+    raw_cached = cache.get("antigravity")
+    if isinstance(raw_cached, dict) and now - float(raw_cached.get("ts", 0)) < AGY_QUOTA_TTL:
+        return cached, False
     if HOME != Path.home():
         return None, False
     agy_bin = _find_agy_bin()
     if not agy_bin:
-        return (cached if isinstance(cached, dict) and cached.get("text") else None), False
+        return cached, False
     try:
         r = subprocess.run([agy_bin, "usage", "--json"], capture_output=True, text=True, timeout=4.0)
         if r.returncode == 0 and r.stdout.strip():
             obj = json.loads(r.stdout)
-            parsed = _parse_agy_usage_response(str(obj.get("response") or "")) if isinstance(obj, dict) else None
+            parsed = _parse_agy_usage_response(str(obj.get("response") or ""), now=now) if isinstance(obj, dict) else None
             if parsed:
                 parsed["ts"] = now
                 cache["antigravity"] = parsed
                 return parsed, True
     except Exception:
         pass
-    cache["antigravity"] = {"ts": now, "text": ""}
-    return (cached if isinstance(cached, dict) and cached.get("text") else None), True
+    if cached:
+        fallback: Dict[str, Any] = {
+            "ts": now,
+            "label": cached["label"],
+            "text": cached["text"],
+            "minPct": cached.get("minPct", 100),
+        }
+        cache["antigravity"] = fallback
+        return fallback, True
+    cache["antigravity"] = {"ts": now, "label": "AGY", "text": ""}
+    return None, True
 
 
 def _read_claude_keychain_token(config_dir: Path) -> Optional[str]:
@@ -1381,11 +1493,24 @@ def _read_claude_keychain_token(config_dir: Path) -> Optional[str]:
         return None
 
 
-def _format_claude_quota(five_h_used: Any, seven_d_used: Any) -> Optional[Dict[str, Any]]:
+def _format_claude_quota(
+    five_h_used: Any,
+    seven_d_used: Any,
+    now: Optional[float] = None,
+    five_h_resets_at: Any = None,
+    seven_d_resets_at: Any = None,
+) -> Optional[Dict[str, Any]]:
     fh_u = _clamp_pct(five_h_used)
     sd_u = _clamp_pct(seven_d_used)
     fh_r = (100 - fh_u) if fh_u is not None else None
     sd_r = (100 - sd_u) if sd_u is not None else None
+    if now is not None:
+        fh_reset = _parse_reset_timestamp(five_h_resets_at)
+        if fh_r is not None and fh_reset is not None and fh_reset <= now:
+            fh_r = 100
+        sd_reset = _parse_reset_timestamp(seven_d_resets_at)
+        if sd_r is not None and sd_reset is not None and sd_reset <= now:
+            sd_r = 100
     vals = [v for v in (fh_r, sd_r) if v is not None]
     if not vals:
         return None
@@ -1401,22 +1526,14 @@ def _format_claude_quota(five_h_used: Any, seven_d_used: Any) -> Optional[Dict[s
 def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
     """Read Claude Code quota from passive hook file (~/.agent-ticker/claude-quota.json) or 15m cached OAuth."""
     # Source A: passive local hook file
-    if CLAUDE_PASSIVE_QUOTA_PATH.is_file() and not CLAUDE_PASSIVE_QUOTA_PATH.is_symlink():
-        try:
-            st = CLAUDE_PASSIVE_QUOTA_PATH.stat()
-            if now - st.st_mtime <= 1800:
-                raw = json.loads(CLAUDE_PASSIVE_QUOTA_PATH.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    parsed = _format_claude_quota(raw.get("five_hour_used"), raw.get("seven_day_used"))
-                    if parsed:
-                        parsed["ts"] = st.st_mtime
-                        return parsed, False
-        except Exception:
-            pass
+    passive = _read_claude_passive_quota(now)
+    if passive:
+        return passive, False
 
-    cached = cache.get("claude")
-    if isinstance(cached, dict) and now - float(cached.get("ts", 0)) < CLAUDE_QUOTA_TTL:
-        return (cached if cached.get("text") else None), False
+    raw_cached = cache.get("claude")
+    cached = _normalize_cached_quota_entry(raw_cached, "CLAUDE")
+    if isinstance(raw_cached, dict) and now - float(raw_cached.get("ts", 0)) < CLAUDE_QUOTA_TTL:
+        return cached, False
     if HOME != Path.home():
         return None, False
 
@@ -1439,8 +1556,17 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
         if tok:
             break
     if not tok:
-        cache["claude"] = {"ts": now, "text": ""}
-        return (cached if isinstance(cached, dict) and cached.get("text") else None), True
+        if cached:
+            fallback: Dict[str, Any] = {
+                "ts": now,
+                "label": cached["label"],
+                "text": cached["text"],
+                "minPct": cached.get("minPct", 100),
+            }
+            cache["claude"] = fallback
+            return fallback, True
+        cache["claude"] = {"ts": now, "label": "CLAUDE", "text": ""}
+        return None, True
 
     try:
         req = urllib.request.Request(
@@ -1457,7 +1583,13 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
         if isinstance(u, dict):
             fh = u.get("five_hour") if isinstance(u.get("five_hour"), dict) else {}
             sd = u.get("seven_day") if isinstance(u.get("seven_day"), dict) else {}
-            parsed = _format_claude_quota(fh.get("utilization"), sd.get("utilization"))
+            parsed = _format_claude_quota(
+                fh.get("utilization"),
+                sd.get("utilization"),
+                now=now,
+                five_h_resets_at=fh.get("resets_at"),
+                seven_d_resets_at=sd.get("resets_at"),
+            )
             if parsed:
                 parsed["ts"] = now
                 cache["claude"] = parsed
@@ -1465,31 +1597,109 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
     except Exception:
         pass
 
-    cache["claude"] = {"ts": now, "text": (cached.get("text") if isinstance(cached, dict) else "")}
-    if isinstance(cached, dict) and cached.get("text"):
-        cache["claude"]["minPct"] = cached.get("minPct", 100)
-        return cache["claude"], True
+    if cached:
+        fallback = {
+            "ts": now,
+            "label": cached["label"],
+            "text": cached["text"],
+            "minPct": cached.get("minPct", 100),
+        }
+        cache["claude"] = fallback
+        return fallback, True
+    cache["claude"] = {"ts": now, "label": "CLAUDE", "text": ""}
     return None, True
 
 
-def collect_quota(now: float, lang: str = "en") -> List[Dict[str, Any]]:
+def _read_claude_passive_quota(now: float) -> Optional[Dict[str, Any]]:
+    if CLAUDE_PASSIVE_QUOTA_PATH.is_file() and not CLAUDE_PASSIVE_QUOTA_PATH.is_symlink():
+        try:
+            st = CLAUDE_PASSIVE_QUOTA_PATH.stat()
+            if now - st.st_mtime <= 1800:
+                raw = json.loads(CLAUDE_PASSIVE_QUOTA_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    parsed = _format_claude_quota(
+                        raw.get("five_hour_used"),
+                        raw.get("seven_day_used"),
+                        now=now,
+                        five_h_resets_at=raw.get("five_hour_resets_at"),
+                        seven_d_resets_at=raw.get("seven_day_resets_at"),
+                    )
+                    if parsed:
+                        parsed["ts"] = st.st_mtime
+                        return parsed
+        except Exception:
+            pass
+    return None
+
+
+def _run_quota_refresh_background() -> None:
+    global _QUOTA_REFRESH_INFLIGHT
+    try:
+        now = time.time()
+        cache = _load_quota_cache()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_agy = pool.submit(_read_agy_quota, now, cache)
+            f_cl = pool.submit(_read_claude_quota, now, cache)
+            _, agy_dirty = f_agy.result()
+            _, cl_dirty = f_cl.result()
+        if agy_dirty or cl_dirty:
+            _save_quota_cache(cache)
+    except Exception:
+        pass
+    finally:
+        with _QUOTA_REFRESH_LOCK:
+            _QUOTA_REFRESH_INFLIGHT = False
+
+
+def _trigger_async_quota_refresh(now: float) -> bool:
+    global _QUOTA_REFRESH_INFLIGHT, _QUOTA_LAST_ASYNC_ATTEMPT
+    if HOME != Path.home():
+        return False
+    with _QUOTA_REFRESH_LOCK:
+        if _QUOTA_REFRESH_INFLIGHT:
+            return False
+        if now - _QUOTA_LAST_ASYNC_ATTEMPT < _QUOTA_ASYNC_MIN_INTERVAL:
+            return False
+        _QUOTA_REFRESH_INFLIGHT = True
+        _QUOTA_LAST_ASYNC_ATTEMPT = now
+    t = threading.Thread(target=_run_quota_refresh_background, daemon=True)
+    t.start()
+    return True
+
+
+def collect_quota(now: float, lang: str = "en", non_blocking: bool = False) -> List[Dict[str, Any]]:
     cache = _load_quota_cache()
     codex_q = _read_codex_quota_passive(now)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        f_agy = pool.submit(_read_agy_quota, now, cache)
-        f_cl = pool.submit(_read_claude_quota, now, cache)
-        agy_q, agy_dirty = f_agy.result()
-        cl_q, cl_dirty = f_cl.result()
+    if non_blocking:
+        raw_agy = cache.get("antigravity")
+        agy_stale = not (isinstance(raw_agy, dict) and now - float(raw_agy.get("ts", 0)) < AGY_QUOTA_TTL)
+        agy_q = _normalize_cached_quota_entry(raw_agy, "AGY")
 
-    if agy_dirty or cl_dirty:
-        _save_quota_cache(cache)
+        cl_q = _read_claude_passive_quota(now)
+        cl_stale = False
+        if cl_q is None:
+            raw_cl = cache.get("claude")
+            cl_stale = not (isinstance(raw_cl, dict) and now - float(raw_cl.get("ts", 0)) < CLAUDE_QUOTA_TTL)
+            cl_q = _normalize_cached_quota_entry(raw_cl, "CLAUDE")
+
+        if agy_stale or cl_stale:
+            _trigger_async_quota_refresh(now)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_agy = pool.submit(_read_agy_quota, now, cache)
+            f_cl = pool.submit(_read_claude_quota, now, cache)
+            agy_q, agy_dirty = f_agy.result()
+            cl_q, cl_dirty = f_cl.result()
+
+        if agy_dirty or cl_dirty:
+            _save_quota_cache(cache)
 
     entries = [q for q in (agy_q, codex_q, cl_q) if isinstance(q, dict) and q.get("text")]
     if not entries:
         return []
 
-    summary = " · ".join(f"{e['label']} {e['text']}" for e in entries)
+    summary = " · ".join(f"{e.get('label') or 'QUOTA'} {e['text']}" for e in entries)
     min_pct = min(int(e.get("minPct", 100)) for e in entries)
     if min_pct < 15:
         state, tone, icon = "ERR", "red", "!"
@@ -1544,9 +1754,16 @@ def _read_cpu_pct() -> Optional[int]:
             return None
 
 
+_HW_MEMSIZE_CACHE: Optional[int] = None
+_MAC_CHIP_CACHE: Optional[str] = None
+
+
 def _read_mem_pct() -> Optional[int]:
+    global _HW_MEMSIZE_CACHE
     try:
-        total_bytes = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=1.0).strip())
+        if _HW_MEMSIZE_CACHE is None:
+            _HW_MEMSIZE_CACHE = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=1.0).strip())
+        total_bytes = _HW_MEMSIZE_CACHE
         if total_bytes <= 0:
             return None
         vm_out = subprocess.check_output(["vm_stat"], text=True, timeout=1.0)
@@ -1589,10 +1806,14 @@ def _read_battery_str() -> str:
 
 
 def _read_mac_chip() -> str:
+    global _MAC_CHIP_CACHE
+    if _MAC_CHIP_CACHE is not None:
+        return _MAC_CHIP_CACHE
     try:
         brand = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True, timeout=1.0).strip()
         brand = re.sub(r"^Apple\s+", "", brand)
-        return redact_and_compress(brand, 14) or "macOS"
+        _MAC_CHIP_CACHE = redact_and_compress(brand, 14) or "macOS"
+        return _MAC_CHIP_CACHE
     except Exception:
         return "macOS"
 
@@ -1690,12 +1911,38 @@ def collect_custom(now: float, lang: str = "en") -> List[Dict[str, Any]]:
 
 # ---------- Aggregator ----------
 
-def collect_all(enabled_sources: Optional[List[str]] = None, lang: str = "en", reasoning_mode: bool = True) -> Dict[str, Any]:
+def _load_configured_sources() -> Optional[List[str]]:
+    """Respect enabledSources from ~/.agent-ticker/config.json when caller omits explicit sources."""
+    cfg_path = STATE_DIR / "config.json"
+    if not cfg_path.is_file() or cfg_path.is_symlink():
+        return None
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        srcs = raw.get("enabledSources")
+        if not isinstance(srcs, list):
+            return None
+        valid = set(VALID_SOURCES)
+        filtered = [str(s) for s in srcs if isinstance(s, str) and s in valid]
+        return filtered if filtered else None
+    except Exception:
+        return None
+
+
+def collect_all(
+    enabled_sources: Optional[List[str]] = None,
+    lang: str = "en",
+    reasoning_mode: bool = True,
+    non_blocking_quota: bool = False,
+) -> Dict[str, Any]:
     now = time.time()
     norm_lang = _normalize_lang(lang)
-    enabled = set(enabled_sources) if enabled_sources else {
-        "antigravity", "claude", "codex", "quota", "system", "custom"
-    }
+    if enabled_sources is not None:
+        enabled = set(enabled_sources)
+    else:
+        configured = _load_configured_sources()
+        enabled = set(configured) if configured is not None else set(VALID_SOURCES)
 
     items: List[Dict[str, Any]] = []
     if "antigravity" in enabled:
@@ -1705,7 +1952,7 @@ def collect_all(enabled_sources: Optional[List[str]] = None, lang: str = "en", r
     if "codex" in enabled:
         items.extend(collect_codex(now, norm_lang, reasoning_mode=reasoning_mode))
     if "quota" in enabled:
-        items.extend(collect_quota(now, norm_lang))
+        items.extend(collect_quota(now, norm_lang, non_blocking=non_blocking_quota))
     if "system" in enabled:
         items.extend(collect_system(now, norm_lang))
     if "custom" in enabled:
@@ -1740,6 +1987,7 @@ def collect_all(enabled_sources: Optional[List[str]] = None, lang: str = "en", r
     alert_count = sum(1 for it in items if it.get("state") == "ERR")
 
     return {
+        "apiVersion": 2,
         "generatedAt": int(now * 1000),
         "clock": datetime.now().strftime("%H:%M:%S"),
         "stats": {
@@ -1861,15 +2109,45 @@ def _watch_parent_pid(srv: ThreadingHTTPServer, parent_pid: int) -> None:
         os._exit(0)
 
 
+def _parse_feed_query(
+    raw_path: str,
+    default_lang: str,
+    default_reasoning: bool,
+) -> Tuple[Optional[List[str]], str, bool]:
+    """Parse optional ?sources=...&lang=...&compact=1 query parameters for GET /api/feed."""
+    parsed = urllib.parse.urlsplit(raw_path)
+    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+    req_lang = _normalize_lang(qs["lang"][0]) if "lang" in qs and qs["lang"] else default_lang
+    req_sources: Optional[List[str]] = None
+    if "sources" in qs and qs["sources"]:
+        valid = {"antigravity", "claude", "codex", "quota", "system", "custom"}
+        parts = [s.strip() for s in qs["sources"][0].split(",") if s.strip() in valid]
+        if parts:
+            req_sources = parts
+
+    req_reasoning = default_reasoning
+    if "compact" in qs and qs["compact"]:
+        req_reasoning = qs["compact"][0].strip().lower() not in ("1", "true", "yes")
+    elif "reasoning" in qs and qs["reasoning"]:
+        req_reasoning = qs["reasoning"][0].strip().lower() not in ("0", "false", "no")
+
+    return req_sources, req_lang, req_reasoning
+
+
 def run_server(port: int, parent_pid: int = 0, lang: str = "en", reasoning_mode: bool = True) -> None:
     norm_lang = _normalize_lang(lang)
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(5.0)
+
         def log_message(self, format: str, *args: Any) -> None:
             return
 
         def _send_json(self, code: int, obj: Any) -> None:
-            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            body = _safe_json_dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1890,11 +2168,23 @@ def run_server(port: int, parent_pid: int = 0, lang: str = "en", reasoning_mode:
         def do_GET(self) -> None:
             if not self._check_local_security():
                 return
-            if self.path.startswith("/api/feed"):
-                self._send_json(200, collect_all(lang=norm_lang, reasoning_mode=reasoning_mode))
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/feed":
+                req_sources, req_lang, req_reasoning = _parse_feed_query(
+                    self.path, default_lang=norm_lang, default_reasoning=reasoning_mode
+                )
+                self._send_json(
+                    200,
+                    collect_all(
+                        enabled_sources=req_sources,
+                        lang=req_lang,
+                        reasoning_mode=req_reasoning,
+                        non_blocking_quota=True,
+                    ),
+                )
                 return
-            if self.path == "/health":
-                self._send_json(200, {"ok": True})
+            if parsed.path == "/health":
+                self._send_json(200, {"ok": True, "apiVersion": 2, "pid": os.getpid()})
                 return
             self._send_json(404, {"error": "not found"})
 

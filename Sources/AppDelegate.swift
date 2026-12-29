@@ -2,9 +2,10 @@ import AppKit
 import ApplicationServices
 import Carbon
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var config = TickerConfig.load()
     private var statusItem: NSStatusItem!
+    private let statusMenu = NSMenu()
     private let tickerCluster = TickerClusterController()
     private let settingsWindow = SettingsWindowController()
     private let feedBridge = FeedBridge()
@@ -26,6 +27,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var l10n: L10n {
         L10n(code: config.effectiveLanguage)
+    }
+
+    private func currentFetchOptions() -> FeedFetchOptions {
+        FeedFetchOptions(
+            sources: config.enabledSources,
+            lang: config.effectiveLanguage,
+            reasoning: config.reasoningMode
+        )
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -55,7 +64,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         translator.onStatusChanged = { [weak self] status in
             guard let self = self else { return }
             self.settingsWindow.pushState()
-            self.rebuildMenu()
             if status == .installed && self.config.translateReasoning {
                 self.repushLatestFeed()
             }
@@ -89,14 +97,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             self.tickerCluster.pushFeed(jsonString: displayJSON)
             self.updateStatusIcon()
-            self.rebuildMenu()
         }
 
         feedBridge.start(
             interval: config.pollInterval,
-            enabledSources: { [weak self] in self?.config.enabledSources ?? TickerConfig.validSources },
-            languageProvider: { [weak self] in self?.config.effectiveLanguage ?? "en" },
-            reasoningProvider: { [weak self] in self?.config.reasoningMode ?? true },
+            options: currentFetchOptions(),
             pushPort: config.pushPort
         )
 
@@ -247,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         if needsRefresh {
-            feedBridge.refreshNow(sources: config.enabledSources, lang: config.effectiveLanguage, reasoning: config.reasoningMode)
+            feedBridge.refreshNow(options: currentFetchOptions())
         }
     }
 
@@ -255,8 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusMenu.autoenablesItems = false
+        statusMenu.delegate = self
+        statusItem.menu = statusMenu
         updateStatusIcon()
-        rebuildMenu()
     }
 
     private func updateStatusIcon() {
@@ -328,10 +335,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Menu Construction
 
+    func menuWillOpen(_ menu: NSMenu) {
+        if menu === statusMenu {
+            populateMenu(menu)
+        }
+    }
+
     private func buildMainMenu() -> NSMenu {
-        let loc = l10n
         let menu = NSMenu()
         menu.autoenablesItems = false
+        populateMenu(menu)
+        return menu
+    }
+
+    private func populateMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let loc = l10n
 
         let statusLine = config.blindMode
             ? loc.t("🔒 Blind Mode ON · \(lastStats.total) items", "🔒 블라인드 모드 ON · 항목 \(lastStats.total)개")
@@ -552,12 +571,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let quitItem = NSMenuItem(title: loc.t("Quit Agent Ticker", "Agent Ticker 종료"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-
-        return menu
-    }
-
-    private func rebuildMenu() {
-        statusItem?.menu = buildMainMenu()
     }
 
     private func showContextMenuAtCursor() {
@@ -570,11 +583,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func saveAndApply() {
         config.save()
+        feedBridge.updateOptions(currentFetchOptions())
         tickerCluster.apply(config: config)
         settingsWindow.updateTitle(l10n.t("Agent Ticker Settings", "Agent Ticker 설정"))
         settingsWindow.pushState()
         updateStatusIcon()
-        rebuildMenu()
     }
 
     @objc private func openSettings() {
@@ -597,7 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleReasoningMode() {
         config.reasoningMode.toggle()
         saveAndApply()
-        feedBridge.refreshNow(sources: config.enabledSources, lang: config.effectiveLanguage, reasoning: config.reasoningMode)
+        feedBridge.refreshNow(options: currentFetchOptions())
     }
 
     @objc private func toggleTranslateReasoning() {
@@ -680,7 +693,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let lang = TickerLanguage(rawValue: raw) else { return }
         config.language = lang
         saveAndApply()
-        feedBridge.refreshNow(sources: config.enabledSources, lang: config.effectiveLanguage, reasoning: config.reasoningMode)
+        feedBridge.refreshNow(options: currentFetchOptions())
     }
 
     @objc private func toggleSource(_ sender: NSMenuItem) {
@@ -693,11 +706,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             config.enabledSources.append(id)
         }
         saveAndApply()
-        feedBridge.refreshNow(sources: config.enabledSources, lang: config.effectiveLanguage, reasoning: config.reasoningMode)
+        feedBridge.refreshNow(options: currentFetchOptions())
     }
 
     @objc private func refreshNow() {
-        feedBridge.refreshNow(sources: config.enabledSources, lang: config.effectiveLanguage, reasoning: config.reasoningMode)
+        feedBridge.refreshNow(options: currentFetchOptions())
     }
 
     private func setLaunchAtLogin(enabled: Bool) {
@@ -722,13 +735,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleLaunchAtLogin() {
         setLaunchAtLogin(enabled: !isLaunchAtLoginEnabled)
         settingsWindow.pushState()
-        rebuildMenu()
     }
 
     @objc private func handleScreenChange() {
         tickerCluster.apply(config: config)
         settingsWindow.pushState()
-        rebuildMenu()
     }
 
     @objc private func quitApp() {

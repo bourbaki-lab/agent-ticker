@@ -174,16 +174,21 @@ final class TickerWindowController: NSObject, WKScriptMessageHandler, WKNavigati
         webView.evaluateJavaScript("window.AgentTicker && window.AgentTicker.updateFeed(\(safeJSON));", completionHandler: nil)
     }
 
-    func reposition(config: TickerConfig, screen: NSScreen) {
+    static func computeFrame(for config: TickerConfig, frame: NSRect, visibleFrame visible: NSRect) -> NSRect {
         let h = config.heightPreset.points
         let useInset = config.inset || config.theme == .glassNeon
         let sideMargin: CGFloat = useInset ? 14 : 0
         let vMargin: CGFloat = useInset ? 6 : 0
 
-        let frame = screen.frame
-        let visible = screen.visibleFrame
-        let x = frame.minX + sideMargin
-        let w = max(320, frame.width - sideMargin * 2)
+        let horizontalBounds: NSRect
+        switch config.position {
+        case .bottomAboveDock, .topBelowMenuBar:
+            horizontalBounds = visible
+        case .bottomEdge:
+            horizontalBounds = frame
+        }
+        let x = horizontalBounds.minX + sideMargin
+        let w = max(320, horizontalBounds.width - sideMargin * 2)
 
         let y: CGFloat
         switch config.position {
@@ -195,7 +200,11 @@ final class TickerWindowController: NSObject, WKScriptMessageHandler, WKNavigati
             y = visible.maxY - h - vMargin
         }
 
-        let rect = NSRect(x: x, y: y, width: w, height: h)
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
+
+    func reposition(config: TickerConfig, screen: NSScreen) {
+        let rect = Self.computeFrame(for: config, frame: screen.frame, visibleFrame: screen.visibleFrame)
         panel.setFrame(rect, display: true)
     }
 

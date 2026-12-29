@@ -50,6 +50,8 @@ open dist/AgentTicker.app
 ```
 
 > **Note for `.dmg` / `.zip` downloads**: Pre-built releases are ad-hoc signed. If macOS Gatekeeper warns on first launch, right-click `AgentTicker.app` → **Open** (or run `xattr -cr /Applications/AgentTicker.app`), or build directly from source with `bash build.sh`.
+>
+> **Note on macOS Keychain prompt (Claude Quota)**: Because releases and local builds are ad-hoc signed, enabling the optional **Remaining Quota** source may trigger a one-time macOS Keychain prompt when reading Claude Code's OAuth credentials (`Claude Code-credentials`) via `/usr/bin/security` (or after rebuilding the app). Click **Allow** if you want Claude remaining `%`, disable **Remaining Quota** in Settings, or provide passive hook data in `~/.agent-ticker/claude-quota.json`.
 
 A CLI helper is automatically installed to `~/.local/bin/agent-ticker`:
 ```bash
@@ -121,10 +123,13 @@ python3 -m unittest discover -s Tests -p "test_*.py"
 xcrun swiftc -swift-version 5 -O -warnings-as-errors \
   -target "$(uname -m)-apple-macosx13.0" \
   -framework AppKit -framework WebKit -framework Carbon \
+  -framework ApplicationServices \
+  -Xlinker -weak_framework -Xlinker SwiftUI \
+  -Xlinker -weak_framework -Xlinker Translation \
   Sources/*.swift -o /tmp/agent-ticker-check && rm -f /tmp/agent-ticker-check
 
 # Build macOS DMG + ZIP + SHA256SUMS.txt
-bash scripts/release.sh 1.0.0
+bash scripts/release.sh 1.0.1
 ```
 
 ---

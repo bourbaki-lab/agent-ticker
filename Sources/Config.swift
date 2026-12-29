@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum TickerLanguage: String, Codable, CaseIterable {
@@ -115,8 +116,10 @@ struct TickerConfig: Codable {
     }
 
     static var configURL: URL {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agent-ticker", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".agent-ticker", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         return dir.appendingPathComponent("config.json")
     }
 
@@ -128,11 +131,42 @@ struct TickerConfig: Codable {
         return cfg
     }
 
-    func save() {
+    func save(to url: URL = TickerConfig.configURL) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(self) {
-            try? data.write(to: Self.configURL, options: .atomic)
+        guard let data = try? encoder.encode(self) else { return }
+
+        let dir = url.deletingLastPathComponent()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+
+        let tmpURL = dir.appendingPathComponent(".config.\(UUID().uuidString).tmp")
+        let fd = open(tmpURL.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { return }
+
+        var writeOK = true
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var remaining = rawBuf.count
+            var offset = 0
+            while remaining > 0 {
+                let written = Darwin.write(fd, base.advanced(by: offset), remaining)
+                if written <= 0 {
+                    writeOK = false
+                    break
+                }
+                offset += written
+                remaining -= written
+            }
+        }
+        let closeOK = Darwin.close(fd) == 0
+        guard writeOK && closeOK else {
+            _ = unlink(tmpURL.path)
+            return
+        }
+        if rename(tmpURL.path, url.path) != 0 {
+            _ = unlink(tmpURL.path)
         }
     }
 

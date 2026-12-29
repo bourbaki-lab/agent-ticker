@@ -29,13 +29,14 @@ final class ReasoningTranslator: @unchecked Sendable {
     private var cacheOrder: [String] = []
     private let maxCacheEntries = 256
 
-    private var pendingQueue: [String] = []
-    private var inFlight: Set<String> = []
-    private var failedCooldown: [String: Date] = [:]
+    private(set) var pendingQueue: [String] = []
+    private(set) var inFlight: Set<String> = []
+    private(set) var failedCooldown: [String: Date] = [:]
     private var lastAutoRecheckAt: Date = .distantPast
-    private var isBatchActive = false
+    private(set) var isBatchActive = false
     private var batchWatchdog: DispatchWorkItem?
-    private var activeBatch: [String] = []
+    private(set) var activeBatch: [String] = []
+    private(set) var consecutiveTimeouts = 0
 
     private static let translatableSources: Set<String> = ["antigravity", "claude", "codex"]
 
@@ -211,11 +212,11 @@ final class ReasoningTranslator: @unchecked Sendable {
         toFeedJSON jsonStr: String,
         enabled: Bool,
         blindMode: Bool,
-        targetLang: String
+        targetLang: String = "ko"
     ) -> String {
+        _ = targetLang // Translation toggle explicitly requests EN -> KO regardless of UI language
         guard enabled,
               !blindMode,
-              targetLang.lowercased().hasPrefix("ko"),
               let data = jsonStr.data(using: .utf8),
               var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               var items = root["items"] as? [[String: Any]] else {
@@ -223,6 +224,7 @@ final class ReasoningTranslator: @unchecked Sendable {
         }
 
         let now = Date()
+        pruneExpiredCooldowns(now: now)
         if packStatus == .needsDownload && now.timeIntervalSince(lastAutoRecheckAt) >= 6.0 {
             lastAutoRecheckAt = now
             refreshPackStatus()
@@ -275,7 +277,12 @@ final class ReasoningTranslator: @unchecked Sendable {
 
     // MARK: - Cache & Queue Helpers
 
-    private func storeCachedTranslation(source: String, translated: String) {
+    func pruneExpiredCooldowns(now: Date = Date()) {
+        guard !failedCooldown.isEmpty else { return }
+        failedCooldown = failedCooldown.filter { $0.value > now }
+    }
+
+    func storeCachedTranslation(source: String, translated: String) {
         let trimmed = translated.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if cache[source] == nil {
@@ -289,7 +296,7 @@ final class ReasoningTranslator: @unchecked Sendable {
         failedCooldown.removeValue(forKey: source)
     }
 
-    private func takeNextBatch(limit: Int = 8) -> [String] {
+    func takeNextBatch(limit: Int = 8) -> [String] {
         guard !pendingQueue.isEmpty else { return [] }
         let count = min(limit, pendingQueue.count)
         let batch = Array(pendingQueue.prefix(count))
@@ -306,6 +313,7 @@ final class ReasoningTranslator: @unchecked Sendable {
         batchWatchdog = nil
         activeBatch = []
         let now = Date()
+        pruneExpiredCooldowns(now: now)
         var addedAny = false
         for src in batch {
             inFlight.remove(src)
@@ -315,6 +323,9 @@ final class ReasoningTranslator: @unchecked Sendable {
             } else if failed {
                 failedCooldown[src] = now.addingTimeInterval(60.0)
             }
+        }
+        if addedAny || !failed {
+            consecutiveTimeouts = 0
         }
         isBatchActive = false
         if addedAny {
@@ -328,27 +339,42 @@ final class ReasoningTranslator: @unchecked Sendable {
         }
     }
 
-    private func handleBatchTimeout() {
+    func handleBatchTimeout(now: Date = Date()) {
         batchWatchdog = nil
         guard isBatchActive else { return }
+        pruneExpiredCooldowns(now: now)
+        let cooldown = min(300.0, 60.0 * pow(2.0, Double(min(consecutiveTimeouts, 3))))
+        let until = now.addingTimeInterval(cooldown)
         for src in activeBatch {
             inFlight.remove(src)
-            if !pendingQueue.contains(src) {
-                pendingQueue.append(src)
-            }
+            failedCooldown[src] = until
         }
         activeBatch = []
         isBatchActive = false
+        consecutiveTimeouts += 1
         // Recycle the silent host window in case SwiftUI dropped a coalesced invalidation
         silentHostWindow?.orderOut(nil)
         silentHostWindow?.close()
         silentHostWindow = nil
         silentBridgeBox = nil
         if !pendingQueue.isEmpty && packStatus == .installed {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            let backoffDelay = min(30.0, pow(2.0, Double(min(consecutiveTimeouts - 1, 4))))
+            DispatchQueue.main.asyncAfter(deadline: .now() + backoffDelay) { [weak self] in
                 self?.triggerSilentBatchIfNeeded()
             }
         }
+    }
+
+    func seedActiveBatchForTesting(_ batch: [String]) {
+        activeBatch = batch
+        for item in batch {
+            inFlight.insert(item)
+        }
+        isBatchActive = true
+    }
+
+    func setFailedCooldownForTesting(_ source: String, until: Date) {
+        failedCooldown[source] = until
     }
 
     // MARK: - macOS 15+ SwiftUI TranslationSession Bridge

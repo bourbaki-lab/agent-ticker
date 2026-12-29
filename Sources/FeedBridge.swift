@@ -6,11 +6,35 @@ struct FeedStats {
     let alerts: Int
 }
 
+struct FeedFetchOptions {
+    let sources: [String]
+    let lang: String
+    let reasoning: Bool
+}
+
 final class FeedBridge {
     private let queue = DispatchQueue(label: "io.github.agentticker.collector", qos: .utility)
+    private let stateLock = NSLock()
     private var timer: DispatchSourceTimer?
     private var isFetching = false
+    private var isStopped = false
+    private var options = FeedFetchOptions(sources: TickerConfig.validSources, lang: "en", reasoning: true)
+    private var pushPort: Int = 0
     private var pushServerProcess: Process?
+    private var activeSubprocess: Process?
+    private var activeDataTask: URLSessionDataTask?
+    private var lastServerSpawnAt: Date = .distantPast
+
+    private let httpSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4.0
+        cfg.timeoutIntervalForResource = 4.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.httpCookieStorage = nil
+        cfg.connectionProxyDictionary = [:]
+        return URLSession(configuration: cfg)
+    }()
 
     var onFeedUpdate: ((String, FeedStats) -> Void)?
 
@@ -35,45 +59,96 @@ final class FeedBridge {
 
     func start(
         interval: Double,
-        enabledSources: @escaping () -> [String],
-        languageProvider: @escaping () -> String,
-        reasoningProvider: @escaping () -> Bool,
+        options: FeedFetchOptions,
         pushPort: Int
     ) {
         stop()
-        startPushServer(port: pushPort, lang: languageProvider(), reasoning: reasoningProvider())
+
+        stateLock.lock()
+        isStopped = false
+        self.options = options
+        self.pushPort = pushPort
+        stateLock.unlock()
 
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now(), repeating: max(1.5, interval), leeway: .milliseconds(250))
         t.setEventHandler { [weak self] in
-            self?.fetchOnce(sources: enabledSources(), lang: languageProvider(), reasoning: reasoningProvider())
+            self?.fetchOnce()
         }
         timer = t
         t.resume()
     }
 
-    func refreshNow(sources: [String], lang: String, reasoning: Bool) {
+    func updateOptions(_ newOptions: FeedFetchOptions) {
+        stateLock.lock()
+        options = newOptions
+        stateLock.unlock()
+    }
+
+    func refreshNow(options newOptions: FeedFetchOptions? = nil) {
+        if let opt = newOptions {
+            updateOptions(opt)
+        }
         queue.async { [weak self] in
-            self?.fetchOnce(sources: sources, lang: lang, reasoning: reasoning)
+            self?.fetchOnce()
         }
     }
 
     func stop() {
         timer?.cancel()
         timer = nil
-        if let proc = pushServerProcess, proc.isRunning {
-            proc.terminate()
-        }
+
+        stateLock.lock()
+        isStopped = true
+        let task = activeDataTask
+        activeDataTask = nil
+        let sub = activeSubprocess
+        activeSubprocess = nil
+        let srv = pushServerProcess
         pushServerProcess = nil
+        stateLock.unlock()
+
+        task?.cancel()
+        if let sub = sub, sub.isRunning {
+            sub.terminate()
+        }
+        if let srv = srv, srv.isRunning {
+            srv.terminate()
+        }
     }
 
-    private func startPushServer(port: Int, lang: String, reasoning: Bool) {
-        guard port > 1024 else { return }
+    private func snapshotOptionsAndPort() -> (FeedFetchOptions, Int, Bool) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (options, pushPort, isStopped)
+    }
+
+    /// Ensures the resident localhost collector daemon is running. Returns true if freshly spawned.
+    private func ensurePushServerRunning(port: Int, options: FeedFetchOptions) -> Bool {
+        guard port > 1024 else { return false }
+
+        stateLock.lock()
+        if isStopped {
+            stateLock.unlock()
+            return false
+        }
+        if let existing = pushServerProcess, existing.isRunning {
+            stateLock.unlock()
+            return false
+        }
+        let now = Date()
+        if now.timeIntervalSince(lastServerSpawnAt) < 5.0 {
+            stateLock.unlock()
+            return false
+        }
+        lastServerSpawnAt = now
+        stateLock.unlock()
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: pythonExecutable)
         let myPID = ProcessInfo.processInfo.processIdentifier
-        var args = [collectorScriptPath, "--serve", "\(port)", "--parent-pid", "\(myPID)", "--lang", lang]
-        if !reasoning {
+        var args = [collectorScriptPath, "--serve", "\(port)", "--parent-pid", "\(myPID)", "--lang", options.lang]
+        if !options.reasoning {
             args.append("--compact")
         }
         proc.arguments = args
@@ -81,25 +156,104 @@ final class FeedBridge {
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
+            stateLock.lock()
+            if isStopped {
+                stateLock.unlock()
+                if proc.isRunning { proc.terminate() }
+                return false
+            }
             pushServerProcess = proc
+            stateLock.unlock()
+            return true
         } catch {
-            pushServerProcess = nil
+            return false
         }
     }
 
-    private func fetchOnce(sources: [String], lang: String, reasoning: Bool) {
-        guard !isFetching else { return }
-        isFetching = true
-        defer { isFetching = false }
+    private func buildFeedURL(port: Int, options: FeedFetchOptions) -> URL? {
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = "127.0.0.1"
+        comps.port = port
+        comps.path = "/api/feed"
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "lang", value: options.lang),
+            URLQueryItem(name: "compact", value: options.reasoning ? "0" : "1"),
+        ]
+        if !options.sources.isEmpty {
+            queryItems.append(URLQueryItem(name: "sources", value: options.sources.joined(separator: ",")))
+        }
+        comps.queryItems = queryItems
+        return comps.url
+    }
 
+    private func fetchViaDaemon(port: Int, options: FeedFetchOptions, allowWarmupRetry: Bool) -> Data? {
+        guard let url = buildFeedURL(port: port, options: options) else { return nil }
+        let attempts = allowWarmupRetry ? 4 : 1
+
+        for attempt in 0..<attempts {
+            let (_, _, stopped) = snapshotOptionsAndPort()
+            if stopped { return nil }
+
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.0)
+            req.httpMethod = "GET"
+
+            let sem = DispatchSemaphore(value: 0)
+            var responseData: Data?
+            var statusCode = 0
+
+            let task = httpSession.dataTask(with: req) { data, response, error in
+                defer { sem.signal() }
+                guard error == nil,
+                      let http = response as? HTTPURLResponse else {
+                    return
+                }
+                statusCode = http.statusCode
+                if statusCode == 200 {
+                    responseData = data
+                }
+            }
+
+            stateLock.lock()
+            if isStopped {
+                stateLock.unlock()
+                return nil
+            }
+            activeDataTask = task
+            stateLock.unlock()
+
+            task.resume()
+            let waitResult = sem.wait(timeout: .now() + 4.5)
+
+            stateLock.lock()
+            if activeDataTask === task {
+                activeDataTask = nil
+            }
+            stateLock.unlock()
+
+            if waitResult == .timedOut {
+                task.cancel()
+                return nil
+            }
+            if statusCode == 200, let data = responseData, !data.isEmpty {
+                return data
+            }
+            if attempt + 1 < attempts {
+                Thread.sleep(forTimeInterval: 0.15)
+            }
+        }
+        return nil
+    }
+
+    private func fetchViaSubprocess(options: FeedFetchOptions) -> Data? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: pythonExecutable)
-        var args = [collectorScriptPath, "--once", "--lang", lang]
-        if !reasoning {
+        var args = [collectorScriptPath, "--once", "--lang", options.lang]
+        if !options.reasoning {
             args.append("--compact")
         }
-        if !sources.isEmpty {
-            args.append(contentsOf: ["--sources", sources.joined(separator: ",")])
+        if !options.sources.isEmpty {
+            args.append(contentsOf: ["--sources", options.sources.joined(separator: ",")])
         }
         proc.arguments = args
 
@@ -114,34 +268,90 @@ final class FeedBridge {
         }
 
         do {
+            stateLock.lock()
+            if isStopped {
+                stateLock.unlock()
+                return nil
+            }
+            activeSubprocess = proc
+            stateLock.unlock()
+
             try proc.run()
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 6.0, execute: watchdog)
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
             watchdog.cancel()
-            guard proc.terminationStatus == 0,
-                  !data.isEmpty,
-                  let jsonStr = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !jsonStr.isEmpty else {
-                return
-            }
 
-            var stats = FeedStats(total: 0, active: 0, alerts: 0)
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let st = obj["stats"] as? [String: Any] {
-                stats = FeedStats(
-                    total: st["total"] as? Int ?? 0,
-                    active: st["active"] as? Int ?? 0,
-                    alerts: st["alerts"] as? Int ?? 0
-                )
+            stateLock.lock()
+            if activeSubprocess === proc {
+                activeSubprocess = nil
             }
+            stateLock.unlock()
 
-            DispatchQueue.main.async { [weak self] in
-                self?.onFeedUpdate?(jsonStr, stats)
+            guard proc.terminationStatus == 0, !data.isEmpty else {
+                return nil
             }
+            return data
         } catch {
             watchdog.cancel()
+            stateLock.lock()
+            if activeSubprocess === proc {
+                activeSubprocess = nil
+            }
+            stateLock.unlock()
+            return nil
+        }
+    }
+
+    private func fetchOnce() {
+        guard !isFetching else { return }
+        isFetching = true
+        defer { isFetching = false }
+
+        let (opt, port, stopped) = snapshotOptionsAndPort()
+        guard !stopped else { return }
+
+        var data: Data?
+        if port > 1024 {
+            let freshlySpawned = ensurePushServerRunning(port: port, options: opt)
+            stateLock.lock()
+            let daemonAlive = pushServerProcess?.isRunning == true
+            let withinWarmup = freshlySpawned || Date().timeIntervalSince(lastServerSpawnAt) < 2.0
+            stateLock.unlock()
+            if daemonAlive {
+                if let candidate = fetchViaDaemon(port: port, options: opt, allowWarmupRetry: withinWarmup),
+                   let obj = try? JSONSerialization.jsonObject(with: candidate) as? [String: Any],
+                   (obj["apiVersion"] as? Int ?? 0) >= 2 {
+                    data = candidate
+                }
+            }
+        }
+        if data == nil {
+            let (_, _, stillStopped) = snapshotOptionsAndPort()
+            guard !stillStopped else { return }
+            data = fetchViaSubprocess(options: opt)
+        }
+
+        guard let payloadData = data,
+              !payloadData.isEmpty,
+              let jsonStr = String(data: payloadData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !jsonStr.isEmpty,
+              let obj = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
+              obj["items"] is [[String: Any]] else {
             return
+        }
+
+        var stats = FeedStats(total: 0, active: 0, alerts: 0)
+        if let st = obj["stats"] as? [String: Any] {
+            stats = FeedStats(
+                total: st["total"] as? Int ?? 0,
+                active: st["active"] as? Int ?? 0,
+                alerts: st["alerts"] as? Int ?? 0
+            )
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            self?.onFeedUpdate?(jsonStr, stats)
         }
     }
 }

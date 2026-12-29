@@ -46,6 +46,7 @@ open dist/AgentTicker.app
 ```
 
 > **`.dmg` / `.zip` 설치 참고**: 배포 파일은 로컬 ad-hoc 서명 상태입니다. macOS Gatekeeper 경고가 뜨면 `AgentTicker.app` 우클릭 → **열기** (또는 `xattr -cr /Applications/AgentTicker.app`)로 1회 허용하거나, 위처럼 `bash build.sh`로 직접 빌드해 실행할 수 있습니다.
+> **macOS 키체인 팝업 안내 (Claude 잔여 한도)**: ad-hoc 서명 앱에서 **잔여 한도** 소스를 켜면 첫 실행 또는 재빌드 시 `/usr/bin/security`로 Claude Code OAuth 토큰을 확인할 때 키체인 접근 팝업이 1회 뜰 수 있습니다. 한도 표시를 원하면 허용하거나, 설정에서 **잔여 한도** 소스를 끄거나 `~/.agent-ticker/claude-quota.json` 패시브 파일을 사용할 수 있습니다.
 > 커스텀 에이전트 경로 환경변수(`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `ANTIGRAVITY_APP_DATA_DIR`, `ANTIGRAVITY_CLI_DATA_DIR`)도 자동으로 인식합니다.
 
 빌드 시 `~/.local/bin/agent-ticker` CLI 도구가 함께 설치됩니다:
@@ -102,7 +103,7 @@ curl -sS -X POST http://127.0.0.1:18745/api/push \
 python3 -m unittest discover -s Tests -p "test_*.py"
 
 # macOS DMG + ZIP + SHA256SUMS.txt 생성
-bash scripts/release.sh 1.0.0
+bash scripts/release.sh 1.0.1
 ```
 
 ## 라이선스

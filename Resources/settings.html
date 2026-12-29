@@ -707,7 +707,8 @@
       const transRow = document.getElementById("trans-row");
       const transBar = document.getElementById("trans-status-bar");
       document.getElementById("t-trans-label").textContent = dict.transLabel;
-      const showTransRow = cfg.translateReasoning || transStatus === "downloading" || (lang === "ko" && transStatus === "needs_download");
+      const isKo = String(cfg.effectiveLanguage || "en").toLowerCase().startsWith("ko");
+      const showTransRow = Boolean(cfg.translateReasoning) || transStatus === "downloading" || (isKo && transStatus === "needs_download");
       transRow.style.display = showTransRow ? "flex" : "none";
       transBar.innerHTML = "";
       if (showTransRow) {
