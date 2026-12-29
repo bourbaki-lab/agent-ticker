@@ -177,7 +177,8 @@ struct TickerConfig: Codable {
             "heightPreset": heightPreset.rawValue,
             "speed": speed,
             "blindMode": blindMode,
-            "inset": inset
+            "inset": inset,
+            "enabledSources": enabledSources
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let str = String(data: data, encoding: .utf8) else {

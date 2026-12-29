@@ -163,7 +163,7 @@ class TestReview2Regressions(unittest.TestCase):
                 items = collector.collect_codex(now, lang="en")
 
             self.assertEqual(len(items), 1)
-            self.assertEqual(items[0]["tag"], "CODEX×2")
+            self.assertEqual(items[0]["tag"], "CODEX")
             self.assertEqual(items[0]["state"], "RUN")
             self.assertEqual(items[0]["action"]["sessionId"], run_uuid)
 

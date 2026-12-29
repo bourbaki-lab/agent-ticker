@@ -181,13 +181,28 @@ _PII_AND_NOISE_PATTERNS = [
     re.compile(r"```[\s\S]*?```"),
     re.compile(r"`[^`]{24,}`"),
     re.compile(r"https?://\S+"),
-    re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9\-])"),
+    re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])"),
     re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?!\d)"),
     re.compile(r"(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)"),
     re.compile(r"</?[A-Za-z_][A-Za-z0-9_\-]*[^>]*>"),
     re.compile(r"\[Image:[^\]]*\]"),
     re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Fa-f])", re.IGNORECASE),
 ]
+
+
+def _redact_pii_and_secrets_only(text: str) -> str:
+    """Strip secrets/PII/URLs/tags from folder or file names while preserving valid identifier characters like '_' and '-'."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFC", str(text))
+    s = s.replace("\u2028", " ").replace("\u2029", " ")
+    for pat in _SECRET_PATTERNS:
+        s = pat.sub("", s)
+    for pat in _PII_AND_NOISE_PATTERNS:
+        s = pat.sub(" ", s)
+    s = re.sub(r"[<>\"'`]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" .,:;-—/_")
+    return s
 
 _LEADING_FLUFF = re.compile(
     r"^(?:\[[^\]]{1,24}\]\s*|#+\s*|[-*•]\s*|안녕(?:하세요)?[.!?\s]*|저기\s*|혹시\s*|그냥\s*|일단\s*|지금\s*)"
@@ -347,6 +362,10 @@ def clean_workspace_name(cwd: Optional[str]) -> str:
         return ""
     p = cwd.rstrip("/")
     base = unicodedata.normalize("NFC", os.path.basename(p))
+    # Redact emails, phone numbers, IPs, secrets, and UUIDs embedded in folder names
+    base = _redact_pii_and_secrets_only(base)
+    if not base:
+        return ""
     low = base.lower()
     if low in _junk_workspace_names():
         return ""
@@ -850,9 +869,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     items: List[Dict[str, Any]] = []
-    seen_titles = set()
 
-    for mt, path in candidates[:16]:
+    for mt, path in candidates[:24]:
         head_lines, tail_lines = read_head_tail(str(path))
         custom_title = ""
         cwd = ""
@@ -945,7 +963,7 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
                                     if dc:
                                         last_tool_desc = dc
                                 elif isinstance(inp.get("file_path"), str) and inp["file_path"]:
-                                    bn = unicodedata.normalize("NFC", os.path.basename(inp["file_path"]))
+                                    bn = _redact_pii_and_secrets_only(os.path.basename(inp["file_path"]))
                                     if bn and len(bn) <= 24:
                                         last_tool_desc = f"{bn} · {last_tool}"
 
@@ -971,9 +989,6 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
                 norm_cwd = unicodedata.normalize("NFC", os.path.normpath(cwd)).lower()
 
         dedupe_key = f"{surface}:{norm_cwd}:{title_clean.lower()}"
-        if dedupe_key in seen_titles:
-            continue
-        seen_titles.add(dedupe_key)
 
         claude_open_turn = (not assistant_stop) and (last_event_type in ("user", "call-started", "tools-used", "assistant"))
         is_running = (
@@ -1037,9 +1052,25 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             },
             "priority": 95 if state == "RUN" else 55,
             "ts": mt,
+            "_dedupe_key": dedupe_key,
         })
 
-    return _prioritize_agent_items(items, limit=3)
+    # Rank RUN > WARN > DONE > IDLE BEFORE deduplicating so a completed session can never hide a running one
+    items.sort(key=lambda x: (
+        3 if x.get("state") == "RUN" else (2 if x.get("state") == "WARN" else (1 if x.get("state") == "DONE" else 0)),
+        x.get("ts", 0),
+    ), reverse=True)
+    deduped_items: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for it in items:
+        dk = it.pop("_dedupe_key", "")
+        if dk and dk in seen_keys:
+            continue
+        if dk:
+            seen_keys.add(dk)
+        deduped_items.append(it)
+
+    return _prioritize_agent_items(deduped_items, limit=3)
 
 
 # ---------- Source 3: Codex ----------
@@ -1267,7 +1298,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
 
         if ws_key in seen_ws:
             existing = items[seen_ws[ws_key]]
-            existing["_workers"] = existing.get("_workers", 1) + 1
+            if is_running:
+                existing["_active_workers"] = existing.get("_active_workers", 0) + 1
             if is_running and existing["state"] != "RUN":
                 existing["id"] = f"codex-{(session_id or path.stem)[:8]}"
                 existing["state"] = "RUN"
@@ -1280,12 +1312,14 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                     existing["icon"] = "💭"
                     existing["reasoning"] = True
                     existing["meta"] = last_phase or _t(lang, "thinking")
+                    existing["blindTitle"] = _t(lang, "codex_thinking", n=seen_ws[ws_key] + 1)
                     existing["blindMeta"] = "THINKING"
                 else:
                     existing["title"] = redact_and_compress(base_title, 30)
                     existing["icon"] = "●"
                     existing["reasoning"] = False
                     existing["meta"] = last_phase or _t(lang, "running")
+                    existing["blindTitle"] = _t(lang, "codex_active", n=seen_ws[ws_key] + 1)
                     existing["blindMeta"] = "ACTIVE"
             elif is_running and reasoning_mode and thought and not existing.get("reasoning"):
                 existing["id"] = f"codex-{(session_id or path.stem)[:8]}"
@@ -1293,6 +1327,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 existing["icon"] = "💭"
                 existing["reasoning"] = True
                 existing["meta"] = last_phase or _t(lang, "thinking")
+                existing["blindTitle"] = _t(lang, "codex_thinking", n=seen_ws[ws_key] + 1)
                 existing["blindMeta"] = "THINKING"
                 existing["action"] = action_obj
                 existing["ts"] = mt
@@ -1351,16 +1386,19 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             "action": action_obj,
             "priority": 90 if state == "RUN" else 50,
             "ts": mt,
-            "_workers": 1,
+            "_active_workers": 1 if state == "RUN" else 0,
         })
 
-    for it in items:
-        w = it.pop("_workers", 1)
-        if w > 1:
-            it["tag"] = f"{it['tag']}×{w}"
-            if it["state"] == "RUN":
+    for idx, it in enumerate(items):
+        active_w = it.pop("_active_workers", 1 if it.get("state") == "RUN" else 0)
+        if it["state"] == "RUN":
+            if active_w > 1:
+                it["tag"] = f"{it['tag']}×{active_w}"
                 key = "codex_multi_thinking" if it.get("reasoning") else "codex_multi_active"
-                it["blindTitle"] = _t(lang, key, w=w)
+                it["blindTitle"] = _t(lang, key, w=active_w)
+            else:
+                key = "codex_thinking" if it.get("reasoning") else "codex_active"
+                it["blindTitle"] = _t(lang, key, n=idx + 1)
 
     return _prioritize_agent_items(items, limit=3)
 
@@ -1587,6 +1625,26 @@ def _parse_agy_usage_response(resp_text: str, now: Optional[float] = None) -> Op
     return {"label": "AGY", "text": text, "minPct": min(vals), "windows": windows}
 
 
+def _build_quota_fallback(
+    cached: Optional[Dict[str, Any]],
+    default_label: str,
+    now: float,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Build cache fallback entry on refresh error while preserving label, minPct, and windows/resetsAt."""
+    if cached:
+        fallback: Dict[str, Any] = {
+            "ts": now,
+            "label": cached["label"],
+            "text": cached["text"],
+            "minPct": cached.get("minPct", 100),
+        }
+        if isinstance(cached.get("windows"), dict):
+            fallback["windows"] = cached["windows"]
+        return fallback, fallback
+    empty: Dict[str, Any] = {"ts": now, "label": default_label, "text": ""}
+    return None, empty
+
+
 def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
     """Read Antigravity quota via official `agy usage --json`, cached for 5 minutes."""
     cached = _normalize_cached_quota_entry(cache.get("antigravity"), "AGY", now=now)
@@ -1597,17 +1655,9 @@ def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[st
         return None, False
     agy_bin = _find_agy_bin()
     if not agy_bin:
-        if cached:
-            fallback: Dict[str, Any] = {
-                "ts": now,
-                "label": cached["label"],
-                "text": cached["text"],
-                "minPct": cached.get("minPct", 100),
-            }
-            cache["antigravity"] = fallback
-            return fallback, True
-        cache["antigravity"] = {"ts": now, "label": "AGY", "text": ""}
-        return None, True
+        ret, entry = _build_quota_fallback(cached, "AGY", now)
+        cache["antigravity"] = entry
+        return ret, True
     try:
         r = subprocess.run([agy_bin, "usage", "--json"], capture_output=True, text=True, timeout=4.0)
         if r.returncode == 0 and r.stdout.strip():
@@ -1619,17 +1669,9 @@ def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[st
                 return parsed, True
     except Exception:
         pass
-    if cached:
-        fallback: Dict[str, Any] = {
-            "ts": now,
-            "label": cached["label"],
-            "text": cached["text"],
-            "minPct": cached.get("minPct", 100),
-        }
-        cache["antigravity"] = fallback
-        return fallback, True
-    cache["antigravity"] = {"ts": now, "label": "AGY", "text": ""}
-    return None, True
+    ret, entry = _build_quota_fallback(cached, "AGY", now)
+    cache["antigravity"] = entry
+    return ret, True
 
 
 def _read_claude_keychain_token(config_dir: Path) -> Optional[str]:
@@ -1732,17 +1774,9 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
         if tok:
             break
     if not tok:
-        if cached:
-            fallback: Dict[str, Any] = {
-                "ts": now,
-                "label": cached["label"],
-                "text": cached["text"],
-                "minPct": cached.get("minPct", 100),
-            }
-            cache["claude"] = fallback
-            return fallback, True
-        cache["claude"] = {"ts": now, "label": "CLAUDE", "text": ""}
-        return None, True
+        ret, entry = _build_quota_fallback(cached, "CLAUDE", now)
+        cache["claude"] = entry
+        return ret, True
 
     try:
         req = urllib.request.Request(
@@ -1773,17 +1807,9 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
     except Exception:
         pass
 
-    if cached:
-        fallback = {
-            "ts": now,
-            "label": cached["label"],
-            "text": cached["text"],
-            "minPct": cached.get("minPct", 100),
-        }
-        cache["claude"] = fallback
-        return fallback, True
-    cache["claude"] = {"ts": now, "label": "CLAUDE", "text": ""}
-    return None, True
+    ret, entry = _build_quota_fallback(cached, "CLAUDE", now)
+    cache["claude"] = entry
+    return ret, True
 
 
 def _read_claude_passive_quota(now: float) -> Optional[Dict[str, Any]]:

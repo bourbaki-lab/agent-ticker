@@ -517,6 +517,7 @@
     }
 
     function measureSetWidth() {
+      if (typeof set1.getBoundingClientRect !== "function") return;
       const w = set1.getBoundingClientRect().width;
       if (w > 10) {
         state.setWidth = w;
@@ -526,27 +527,48 @@
       }
     }
 
-    function renderImmediate(items) {
+    function syncFillAndMeasure() {
+      if (typeof set1.getBoundingClientRect !== "function") return;
+      measureSetWidth();
+      if (!state.items.length || state.setWidth <= 10) return;
+      const vpW = (typeof viewport.getBoundingClientRect === "function" && viewport.getBoundingClientRect().width) || 1200;
+      const targetMinW = vpW + 200;
+      const curReps = Math.max(1, state.repeatCount || 1);
+      const singleSetW = state.setWidth / curReps;
+      if (state.setWidth < targetMinW && singleSetW > 10) {
+        const neededReps = Math.min(32, Math.max(curReps + 1, Math.ceil(targetMinW / singleSetW)));
+        // Always rebuild from live state.items & state.blindMode so Blind Mode can never be re-exposed
+        const freshHtml = buildItemsHtml(state.items);
+        const repeated = freshHtml.repeat(neededReps);
+        set1.innerHTML = repeated;
+        set2.innerHTML = repeated;
+        state.repeatCount = neededReps;
+        measureSetWidth();
+      } else if (curReps > 1 && singleSetW >= targetMinW) {
+        const freshHtml = buildItemsHtml(state.items);
+        set1.innerHTML = freshHtml;
+        set2.innerHTML = freshHtml;
+        state.repeatCount = 1;
+        measureSetWidth();
+      }
+    }
+
+    function scheduleEnsureFill() {
       const gen = (state.renderGeneration = (state.renderGeneration || 0) + 1);
+      requestAnimationFrame(() => {
+        if (gen !== state.renderGeneration) return;
+        syncFillAndMeasure();
+      });
+    }
+
+    function renderImmediate(items) {
       state.items = items;
+      state.repeatCount = 1;
       const html = buildItemsHtml(items);
       set1.innerHTML = html;
       set2.innerHTML = html;
-      // Ensure track is always wider than viewport even on 3440px+ ultrawides
-      requestAnimationFrame(() => {
-        if (gen !== state.renderGeneration) return;
-        measureSetWidth();
-        const vpW = viewport.getBoundingClientRect().width || 1200;
-        if (state.setWidth > 0 && state.setWidth < vpW + 200) {
-          // Rebuild from current state so a blindMode/theme flip before rAF can never re-expose unmasked HTML
-          const freshHtml = buildItemsHtml(state.items);
-          const reps = Math.ceil((vpW + 200) / state.setWidth);
-          const repeated = freshHtml.repeat(Math.min(reps, 6));
-          set1.innerHTML = repeated;
-          set2.innerHTML = repeated;
-          measureSetWidth();
-        }
-      });
+      syncFillAndMeasure();
+      scheduleEnsureFill();
       updateLeftBadge();
     }
 
@@ -555,7 +577,6 @@
       for (let i = 0; i < newItems.length; i++) {
         if (newItems[i].id !== state.items[i].id) return false;
       }
-      state.renderGeneration = (state.renderGeneration || 0) + 1;
       state.items = newItems;
       for (const container of [set1, set2]) {
         const nodes = container.querySelectorAll(".ticker-item");
@@ -594,7 +615,8 @@
           if (tagEl) tagEl.textContent = tagPrefix + (it.tag || "");
         });
       }
-      requestAnimationFrame(measureSetWidth);
+      syncFillAndMeasure();
+      scheduleEnsureFill();
       updateLeftBadge();
       return true;
     }
@@ -636,9 +658,7 @@
         if (state.offsetX >= state.setWidth) {
           state.offsetX -= state.setWidth;
           if (state.pendingItems) {
-            const next = state.pendingItems;
-            state.pendingItems = null;
-            renderImmediate(next);
+            flushPendingItems();
           }
         }
         track.style.transform = `translate3d(${-state.offsetX.toFixed(2)}px, 0, 0)`;
@@ -646,19 +666,28 @@
       requestAnimationFrame(tick);
     }
 
+    function flushPendingItems() {
+      if (!state.pendingItems) return;
+      const next = state.pendingItems;
+      const urgent = !!state.pendingUrgent;
+      const sig = state.pendingSignature || null;
+      state.pendingItems = null;
+      state.pendingUrgent = false;
+      state.pendingSignature = null;
+      if (sig) state.renderedSignature = sig;
+      if (urgent) {
+        state.offsetX = 0;
+        track.style.transform = "translate3d(0px, 0, 0)";
+      }
+      renderImmediate(next);
+    }
+
     function setHover(active) {
       if (!active) {
         state.hovering = false;
         state.hoverSuppressed = false;
         shell.classList.toggle("hovering", false);
-        if (state.pendingItems && state.pendingUrgent) {
-          const next = state.pendingItems;
-          state.pendingItems = null;
-          state.pendingUrgent = false;
-          state.offsetX = 0;
-          track.style.transform = "translate3d(0px, 0, 0)";
-          renderImmediate(next);
-        }
+        flushPendingItems();
         return;
       }
       if (state.hoverSuppressed) return;
@@ -670,6 +699,7 @@
       state.hovering = false;
       state.hoverSuppressed = true;
       shell.classList.toggle("hovering", false);
+      flushPendingItems();
     }
 
     // Public API invoked by Swift WKWebView
@@ -692,6 +722,27 @@
         if (typeof cfg.inset === "boolean") state.inset = cfg.inset;
         if (typeof cfg.speed === "number") state.speedMult = cfg.speed;
         if (typeof cfg.blindMode === "boolean") state.blindMode = cfg.blindMode;
+        let sourcePruned = false;
+        if (Array.isArray(cfg.enabledSources)) {
+          state.enabledSources = cfg.enabledSources;
+          const allowed = new Set(cfg.enabledSources);
+          if (state.items.length) {
+            const kept = state.items.filter((x) => !x.source || allowed.has(x.source));
+            if (kept.length !== state.items.length) {
+              state.items = kept;
+              state.renderedSignature = "";
+              sourcePruned = true;
+            }
+          }
+          if (state.pendingItems) {
+            state.pendingItems = state.pendingItems.filter((x) => !x.source || allowed.has(x.source));
+            if (!state.pendingItems.length) {
+              state.pendingItems = null;
+              state.pendingUrgent = false;
+              state.pendingSignature = null;
+            }
+          }
+        }
 
         shell.classList.remove("theme-slim-amber", "theme-led-matrix", "theme-bloomberg", "theme-glass-neon");
         shell.classList.add(`theme-${state.theme}`);
@@ -699,7 +750,9 @@
         shell.setAttribute("data-size", state.size);
         updateLeftBadge();
 
-        if ((themeChanged || blindChanged)) {
+        if (sourcePruned) {
+          renderImmediate(state.items);
+        } else if (themeChanged || blindChanged) {
           state.renderGeneration = (state.renderGeneration || 0) + 1;
           if (state.items.length) {
             renderImmediate(state.items);
@@ -715,38 +768,56 @@
           x.blindTitle || "", x.blindMeta || "",
           x.action || null
         ]));
-        if (sig === state.renderedSignature) return;
-        state.renderedSignature = sig;
+        if (sig === state.renderedSignature && !state.pendingItems) return;
+        if (state.pendingItems && sig === state.pendingSignature) {
+          if (state.pendingUrgent && !state.hovering) {
+            flushPendingItems();
+          }
+          return;
+        }
         state.pendingItems = null;
         state.pendingUrgent = false;
+        state.pendingSignature = null;
 
         const prevById = new Map(state.items.map((x) => [x.id, x]));
+        const nextIds = new Set(payload.items.map((x) => x.id));
+        const hasRemovedItem = state.items.some((x) => !nextIds.has(x.id));
         const hasNewUrgent = payload.items.some((x) => {
           const prev = prevById.get(x.id);
           if (!prev) return x.state === "ERR" || x.source === "custom";
-          return prev.state !== "ERR" && x.state === "ERR";
+          return (prev.state !== "ERR" && x.state === "ERR") || (x.source === "custom" && prev.title !== x.title);
         });
 
         if (!state.items.length) {
+          state.renderedSignature = sig;
           renderImmediate(payload.items);
         } else if (updateInPlaceIfSameIds(payload.items)) {
+          state.renderedSignature = sig;
           if (hasNewUrgent && !state.hovering) {
             state.offsetX = 0;
             track.style.transform = "translate3d(0px, 0, 0)";
           }
         } else {
-          // Immediately surface newly arrived ERR alerts / short-TTL custom pushes unless user is hovering to click
+          // Immediately surface newly arrived ERR alerts / short-TTL custom pushes unless hovering to click
           if (hasNewUrgent && !state.hovering) {
+            state.renderedSignature = sig;
             state.offsetX = 0;
             track.style.transform = "translate3d(0px, 0, 0)";
+            renderImmediate(payload.items);
+          } else if (state.hovering && hasRemovedItem) {
+            // Disabled/removed sources must vanish immediately even while hovering so stale titles/click targets never linger
+            state.renderedSignature = sig;
             renderImmediate(payload.items);
           } else if (hasNewUrgent && state.hovering) {
             state.pendingItems = payload.items;
             state.pendingUrgent = true;
+            state.pendingSignature = sig;
           } else if (state.offsetX < 40 || state.setWidth === 0) {
+            state.renderedSignature = sig;
             renderImmediate(payload.items);
           } else {
             state.pendingItems = payload.items;
+            state.pendingSignature = sig;
           }
         }
       }
@@ -771,14 +842,13 @@
     });
 
     viewport.addEventListener("click", (e) => {
-      resumeAfterClick();
       const el = e.target && typeof e.target.closest === "function" ? e.target.closest(".ticker-item") : null;
-      if (!el) return;
-      const idx = Number(el.getAttribute("data-idx"));
-      const item = state.items[idx];
+      const idx = el ? Number(el.getAttribute("data-idx")) : -1;
+      const item = idx >= 0 ? state.items[idx] : null;
       if (item && item.action) {
         postToHost({ cmd: "openAction", action: item.action });
       }
+      resumeAfterClick();
     });
 
     document.addEventListener("contextmenu", (e) => {
