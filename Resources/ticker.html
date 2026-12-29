@@ -524,6 +524,11 @@
         if (state.offsetX >= w) {
           state.offsetX = state.offsetX % w;
         }
+        track.style.transform = `translate3d(${-state.offsetX.toFixed(2)}px, 0, 0)`;
+      } else if (!state.items.length) {
+        state.setWidth = 0;
+        state.offsetX = 0;
+        track.style.transform = "translate3d(0px, 0, 0)";
       }
     }
 
@@ -724,18 +729,23 @@
         if (typeof cfg.blindMode === "boolean") state.blindMode = cfg.blindMode;
         let sourcePruned = false;
         if (Array.isArray(cfg.enabledSources)) {
-          state.enabledSources = cfg.enabledSources;
+          const prevKey = Array.isArray(state.enabledSources) ? state.enabledSources.join(",") : "";
+          const nextKey = cfg.enabledSources.join(",");
+          state.enabledSources = cfg.enabledSources.slice();
+          if (prevKey !== nextKey) {
+            state.renderedSignature = "";
+            state.pendingSignature = null;
+          }
           const allowed = new Set(cfg.enabledSources);
           if (state.items.length) {
-            const kept = state.items.filter((x) => !x.source || allowed.has(x.source));
+            const kept = state.items.filter((x) => !x.source || allowed.has(x.source) || x.id === "standby");
             if (kept.length !== state.items.length) {
               state.items = kept;
-              state.renderedSignature = "";
               sourcePruned = true;
             }
           }
           if (state.pendingItems) {
-            state.pendingItems = state.pendingItems.filter((x) => !x.source || allowed.has(x.source));
+            state.pendingItems = state.pendingItems.filter((x) => !x.source || allowed.has(x.source) || x.id === "standby");
             if (!state.pendingItems.length) {
               state.pendingItems = null;
               state.pendingUrgent = false;
@@ -762,7 +772,19 @@
 
       updateFeed(payload) {
         if (!payload || !Array.isArray(payload.items)) return;
-        const sig = JSON.stringify(payload.items.map((x) => [
+        let incomingItems = payload.items;
+        if (Array.isArray(state.enabledSources)) {
+          const allowed = new Set(state.enabledSources);
+          incomingItems = incomingItems.filter((x) => !x.source || allowed.has(x.source) || x.id === "standby");
+          if (!incomingItems.length && payload.items.length) {
+            if (state.items.length) {
+              state.renderedSignature = "";
+              renderImmediate([]);
+            }
+            return;
+          }
+        }
+        const sig = JSON.stringify(incomingItems.map((x) => [
           x.id, x.tag, x.state, x.tone, !!x.reasoning,
           x.title || "", x.meta || "",
           x.blindTitle || "", x.blindMeta || "",
@@ -780,9 +802,9 @@
         state.pendingSignature = null;
 
         const prevById = new Map(state.items.map((x) => [x.id, x]));
-        const nextIds = new Set(payload.items.map((x) => x.id));
+        const nextIds = new Set(incomingItems.map((x) => x.id));
         const hasRemovedItem = state.items.some((x) => !nextIds.has(x.id));
-        const hasNewUrgent = payload.items.some((x) => {
+        const hasNewUrgent = incomingItems.some((x) => {
           const prev = prevById.get(x.id);
           if (!prev) return x.state === "ERR" || x.source === "custom";
           return (prev.state !== "ERR" && x.state === "ERR") || (x.source === "custom" && prev.title !== x.title);
@@ -790,8 +812,8 @@
 
         if (!state.items.length) {
           state.renderedSignature = sig;
-          renderImmediate(payload.items);
-        } else if (updateInPlaceIfSameIds(payload.items)) {
+          renderImmediate(incomingItems);
+        } else if (updateInPlaceIfSameIds(incomingItems)) {
           state.renderedSignature = sig;
           if (hasNewUrgent && !state.hovering) {
             state.offsetX = 0;
@@ -803,20 +825,20 @@
             state.renderedSignature = sig;
             state.offsetX = 0;
             track.style.transform = "translate3d(0px, 0, 0)";
-            renderImmediate(payload.items);
+            renderImmediate(incomingItems);
           } else if (state.hovering && hasRemovedItem) {
             // Disabled/removed sources must vanish immediately even while hovering so stale titles/click targets never linger
             state.renderedSignature = sig;
-            renderImmediate(payload.items);
+            renderImmediate(incomingItems);
           } else if (hasNewUrgent && state.hovering) {
-            state.pendingItems = payload.items;
+            state.pendingItems = incomingItems;
             state.pendingUrgent = true;
             state.pendingSignature = sig;
           } else if (state.offsetX < 40 || state.setWidth === 0) {
             state.renderedSignature = sig;
-            renderImmediate(payload.items);
+            renderImmediate(incomingItems);
           } else {
-            state.pendingItems = payload.items;
+            state.pendingItems = incomingItems;
             state.pendingSignature = sig;
           }
         }

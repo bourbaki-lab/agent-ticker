@@ -183,7 +183,7 @@ _PII_AND_NOISE_PATTERNS = [
     re.compile(r"https?://\S+"),
     re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])"),
     re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?!\d)"),
-    re.compile(r"(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)"),
+    re.compile(r"(?<!\d)(?:(?:\+82[-.\s]?0?1[016789])|(?:01[016789]))[-.\s]?\d{3,4}[-.\s]?\d{4}(?!\d)"),
     re.compile(r"</?[A-Za-z_][A-Za-z0-9_\-]*[^>]*>"),
     re.compile(r"\[Image:[^\]]*\]"),
     re.compile(r"(?<![0-9A-Fa-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9A-Fa-f])", re.IGNORECASE),
@@ -768,8 +768,12 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
                     continue
 
         base_headline = active_step or focus_title or headline or user_gist or _t(lang, "agy_fallback")
-        is_running = (now - mt <= ACTIVE_WINDOW_SECONDS) and (last_has_tool_call or last_type != "PLANNER_RESPONSE")
-        is_recent_done = (not is_running) and (now - mt <= RECENT_DONE_SECONDS)
+        agy_open_turn = bool(last_type) and (last_has_tool_call or last_type != "PLANNER_RESPONSE")
+        is_running = (
+            (agy_open_turn and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
+            or ((not agy_open_turn) and (now - mt <= ACTIVE_WINDOW_SECONDS) and (last_type != "PLANNER_RESPONSE"))
+        )
+        is_recent_done = (not is_running) and (not agy_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
         is_reasoning = False
 
         if is_running:
@@ -813,7 +817,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else [],
         }
         items.append({
-            "id": f"agy-cli-{conv_dir.name[:8]}" if is_cli else f"agy-{conv_dir.name[:8]}",
+            "id": f"agy-cli-{conv_dir.name}" if is_cli else f"agy-{conv_dir.name}",
             "source": "antigravity",
             "tag": "AGY CLI" if is_cli else "AGY",
             "state": state,
@@ -904,9 +908,9 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             if not isinstance(o, dict):
                 continue
             t = o.get("type", "")
-            if t in ("user", "assistant", "call-started", "tools-used", "system", "last-prompt"):
+            if t in ("user", "assistant", "call-started", "tools-used"):
                 last_event_type = t
-            elif t == "custom-title" and not last_event_type:
+            elif t in ("system", "last-prompt", "custom-title") and not last_event_type:
                 last_event_type = t
             if not cwd and isinstance(o.get("cwd"), str):
                 cwd = o["cwd"]
@@ -1030,7 +1034,7 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
 
         claude_uuid = path.stem if _UUID_RE.match(path.stem) else ""
         items.append({
-            "id": f"claude-{path.stem[:8]}",
+            "id": f"claude-{path.stem}",
             "source": "claude",
             "tag": "CLAUDE CLI" if is_cli else "CLAUDE",
             "state": state,
@@ -1301,7 +1305,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             if is_running:
                 existing["_active_workers"] = existing.get("_active_workers", 0) + 1
             if is_running and existing["state"] != "RUN":
-                existing["id"] = f"codex-{(session_id or path.stem)[:8]}"
+                existing["id"] = f"codex-{session_id or path.stem}"
                 existing["state"] = "RUN"
                 existing["tone"] = "amber"
                 existing["priority"] = 90
@@ -1322,7 +1326,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                     existing["blindTitle"] = _t(lang, "codex_active", n=seen_ws[ws_key] + 1)
                     existing["blindMeta"] = "ACTIVE"
             elif is_running and reasoning_mode and thought and not existing.get("reasoning"):
-                existing["id"] = f"codex-{(session_id or path.stem)[:8]}"
+                existing["id"] = f"codex-{session_id or path.stem}"
                 existing["title"] = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
                 existing["icon"] = "💭"
                 existing["reasoning"] = True
@@ -1372,7 +1376,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
 
         seen_ws[ws_key] = len(items)
         items.append({
-            "id": f"codex-{(session_id or path.stem)[:8]}",
+            "id": f"codex-{session_id or path.stem}",
             "source": "codex",
             "tag": base_tag,
             "state": state,

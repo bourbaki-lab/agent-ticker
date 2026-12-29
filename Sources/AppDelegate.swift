@@ -243,6 +243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             setLaunchAtLogin(enabled: v)
         }
 
+        if needsRefresh {
+            lastRawFeedJSON = nil
+        }
         saveAndApply()
         if !needsRefresh {
             repushLatestFeed()
@@ -611,6 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleReasoningMode() {
         config.reasoningMode.toggle()
+        lastRawFeedJSON = nil
         saveAndApply()
         feedBridge.refreshNow(options: currentFetchOptions())
     }
@@ -694,6 +698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = sender.representedObject as? String,
               let lang = TickerLanguage(rawValue: raw) else { return }
         config.language = lang
+        lastRawFeedJSON = nil
         saveAndApply()
         feedBridge.refreshNow(options: currentFetchOptions())
     }
@@ -707,6 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             config.enabledSources.append(id)
         }
+        lastRawFeedJSON = nil
         saveAndApply()
         feedBridge.refreshNow(options: currentFetchOptions())
     }
