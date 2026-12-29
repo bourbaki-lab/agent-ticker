@@ -24,6 +24,7 @@ final class FeedBridge {
     private var activeSubprocess: Process?
     private var activeDataTask: URLSessionDataTask?
     private var lastServerSpawnAt: Date = .distantPast
+    private var consecutiveDaemonFailures: Int = 0
 
     private let httpSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -137,7 +138,8 @@ final class FeedBridge {
             return false
         }
         let now = Date()
-        if now.timeIntervalSince(lastServerSpawnAt) < 5.0 {
+        let retryInterval = min(60.0, 5.0 * pow(3.0, Double(min(consecutiveDaemonFailures, 3))))
+        if now.timeIntervalSince(lastServerSpawnAt) < retryInterval {
             stateLock.unlock()
             return false
         }
@@ -312,31 +314,45 @@ final class FeedBridge {
         guard !stopped else { return }
 
         var data: Data?
+        var parsedObj: [String: Any]?
         if port > 1024 {
             let freshlySpawned = ensurePushServerRunning(port: port, options: opt)
             stateLock.lock()
             let daemonAlive = pushServerProcess?.isRunning == true
             let withinWarmup = freshlySpawned || Date().timeIntervalSince(lastServerSpawnAt) < 2.0
             stateLock.unlock()
-            if daemonAlive {
-                if let candidate = fetchViaDaemon(port: port, options: opt, allowWarmupRetry: withinWarmup),
-                   let obj = try? JSONSerialization.jsonObject(with: candidate) as? [String: Any],
-                   (obj["apiVersion"] as? Int ?? 0) >= 2 {
-                    data = candidate
+            if daemonAlive,
+               let candidate = fetchViaDaemon(port: port, options: opt, allowWarmupRetry: withinWarmup),
+               let obj = try? JSONSerialization.jsonObject(with: candidate) as? [String: Any],
+               (obj["apiVersion"] as? Int ?? 0) >= 2 {
+                data = candidate
+                parsedObj = obj
+                stateLock.lock()
+                consecutiveDaemonFailures = 0
+                stateLock.unlock()
+            } else {
+                stateLock.lock()
+                if freshlySpawned || !daemonAlive {
+                    consecutiveDaemonFailures = min(consecutiveDaemonFailures + 1, 6)
                 }
+                stateLock.unlock()
             }
         }
         if data == nil {
             let (_, _, stillStopped) = snapshotOptionsAndPort()
             guard !stillStopped else { return }
-            data = fetchViaSubprocess(options: opt)
+            if let subData = fetchViaSubprocess(options: opt),
+               let obj = try? JSONSerialization.jsonObject(with: subData) as? [String: Any] {
+                data = subData
+                parsedObj = obj
+            }
         }
 
         guard let payloadData = data,
+              let obj = parsedObj,
               !payloadData.isEmpty,
               let jsonStr = String(data: payloadData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !jsonStr.isEmpty,
-              let obj = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
               obj["items"] is [[String: Any]] else {
             return
         }

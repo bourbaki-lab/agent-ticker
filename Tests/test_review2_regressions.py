@@ -305,6 +305,78 @@ class TestReview2Regressions(unittest.TestCase):
         self.assertEqual(res["afterAlertTransform"], "translate3d(0px, 0, 0)")
         self.assertTrue(res["hasPushNow"], "New custom push must appear immediately without waiting for wrap")
 
+    def test_urgent_alert_waits_while_hovering_then_flushes_on_mouse_leave(self):
+        html = (REPO_ROOT / "Resources/ticker.html").read_text(encoding="utf-8")
+        script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+        fixture = """
+            const window = {};
+            const elements = new Map();
+            const document = {
+                addEventListener() {},
+                getElementById(id) {
+                    if (!elements.has(id)) elements.set(id, {
+                        style: {}, classList: {toggle() {}}, addEventListener() {},
+                        getBoundingClientRect: () => ({width: id === 'viewport' ? 100 : 800}),
+                        querySelectorAll: () => []
+                    });
+                    return elements.get(id);
+                }
+            };
+            const setInterval = () => {};
+            let callbacks = [], timestamp = 0;
+            function requestAnimationFrame(callback) { callbacks.push(callback); }
+            function frame() {
+                timestamp += 50;
+                callbacks.splice(0).forEach(callback => callback(timestamp));
+            }
+        """
+        scenario = """
+            window.AgentTicker.updateFeed({items: [{id: 'base-1', source: 'system', state: 'OK', title: 'Base'}]});
+            for (let i = 0; i < 60; i++) frame();
+            window.AgentTicker.setHover(true);
+            window.AgentTicker.updateFeed({items: [
+                {id: 'alert-hover', source: 'quota', state: 'ERR', title: 'Urgent'},
+                {id: 'base-1', source: 'system', state: 'OK', title: 'Base'}
+            ]});
+            const duringHover = document.getElementById('set-1').innerHTML.includes('data-id="alert-hover"');
+            window.AgentTicker.setHover(false);
+            const afterLeave = document.getElementById('set-1').innerHTML.includes('data-id="alert-hover"');
+            JSON.stringify({duringHover, afterLeave});
+        """
+        res = json.loads(run_javascript(fixture + script + scenario))
+        self.assertFalse(res["duringHover"], "Must not jump scroll strip under cursor while hovering")
+        self.assertTrue(res["afterLeave"], "Must flush urgent alert immediately once hover ends")
+
+    def test_missing_agy_bin_caches_negative_timestamp_and_corrupt_ts_never_crashes(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory(dir=TEST_DIR) as td:
+            state = Path(td)
+            cache_path = state / "quota-cache.json"
+            # Corrupt ts (null / string) and NaN-equivalent non-finite minPct
+            cache_path.write_text(json.dumps({
+                "antigravity": {"ts": None, "text": ""},
+                "claude": {"ts": "not-a-number", "label": "CLAUDE", "text": "70%/80%", "minPct": "bad"},
+            }), encoding="utf-8")
+
+            with patch.multiple(
+                collector,
+                HOME=Path.home(),
+                STATE_DIR=state,
+                QUOTA_CACHE_PATH=cache_path,
+                CLAUDE_PASSIVE_QUOTA_PATH=state / "claude-quota.json",
+            ), patch.object(collector, "_read_codex_quota_passive", return_value=None), \
+               patch.object(collector, "_find_agy_bin", return_value=None), \
+               patch.object(collector, "_read_claude_keychain_token", return_value=None):
+                items = collector.collect_quota(now, lang="en", non_blocking=False)
+
+            self.assertEqual(len(items), 1)
+            self.assertIn("CLAUDE 70%/80%", items[0]["title"])
+            saved = json.loads(cache_path.read_text(encoding="utf-8"))
+            # Missing agy CLI must write negative cache entry with current timestamp so 15s background loop stops
+            self.assertGreaterEqual(saved["antigravity"]["ts"], now - 1)
+            self.assertEqual(saved["antigravity"]["label"], "AGY")
+            self.assertEqual(saved["antigravity"]["text"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

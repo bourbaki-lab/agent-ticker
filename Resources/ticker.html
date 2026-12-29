@@ -646,6 +646,14 @@
         state.hovering = false;
         state.hoverSuppressed = false;
         shell.classList.toggle("hovering", false);
+        if (state.pendingItems && state.pendingUrgent) {
+          const next = state.pendingItems;
+          state.pendingItems = null;
+          state.pendingUrgent = false;
+          state.offsetX = 0;
+          track.style.transform = "translate3d(0px, 0, 0)";
+          renderImmediate(next);
+        }
         return;
       }
       if (state.hoverSuppressed) return;
@@ -702,6 +710,7 @@
         if (sig === state.renderedSignature) return;
         state.renderedSignature = sig;
         state.pendingItems = null;
+        state.pendingUrgent = false;
 
         const prevIds = new Set(state.items.map((x) => x.id));
         const hasNewUrgent = payload.items.some(
@@ -711,11 +720,14 @@
         if (!state.items.length) {
           renderImmediate(payload.items);
         } else if (!updateInPlaceIfSameIds(payload.items)) {
-          // Immediately surface newly arrived ERR alerts / short-TTL custom pushes so they never expire before wrap
-          if (hasNewUrgent) {
+          // Immediately surface newly arrived ERR alerts / short-TTL custom pushes unless user is hovering to click
+          if (hasNewUrgent && !state.hovering) {
             state.offsetX = 0;
             track.style.transform = "translate3d(0px, 0, 0)";
             renderImmediate(payload.items);
+          } else if (hasNewUrgent && state.hovering) {
+            state.pendingItems = payload.items;
+            state.pendingUrgent = true;
           } else if (state.offsetX < 40 || state.setWidth === 0) {
             renderImmediate(payload.items);
           } else {

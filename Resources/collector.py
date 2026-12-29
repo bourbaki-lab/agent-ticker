@@ -1307,8 +1307,18 @@ def _parse_reset_timestamp(val: Any) -> Optional[float]:
     return None
 
 
+def _safe_ts(entry: Any) -> float:
+    """Safely extract numeric Unix timestamp from a cache entry, returning 0.0 on corrupt data."""
+    if not isinstance(entry, dict):
+        return 0.0
+    ts = entry.get("ts", 0.0)
+    if type(ts) in (int, float) and math.isfinite(ts):
+        return float(ts)
+    return 0.0
+
+
 def _normalize_cached_quota_entry(entry: Any, default_label: str) -> Optional[Dict[str, Any]]:
-    """Ensure cached quota entries always carry a valid label/text/minPct (prevents KeyError)."""
+    """Ensure cached quota entries always carry a valid label/text/minPct (prevents KeyError/ValueError)."""
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
@@ -1316,7 +1326,10 @@ def _normalize_cached_quota_entry(entry: Any, default_label: str) -> Optional[Di
         return None
     out = dict(entry)
     out["label"] = str(entry.get("label") or default_label)
-    if type(out.get("minPct")) not in (int, float):
+    raw_min = out.get("minPct")
+    if type(raw_min) in (int, float) and math.isfinite(raw_min):
+        out["minPct"] = max(0, min(100, int(round(raw_min))))
+    else:
         out["minPct"] = 100
     return out
 
@@ -1430,13 +1443,23 @@ def _read_agy_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict[st
     """Read Antigravity quota via official `agy usage --json`, cached for 5 minutes."""
     cached = _normalize_cached_quota_entry(cache.get("antigravity"), "AGY")
     raw_cached = cache.get("antigravity")
-    if isinstance(raw_cached, dict) and now - float(raw_cached.get("ts", 0)) < AGY_QUOTA_TTL:
+    if isinstance(raw_cached, dict) and now - _safe_ts(raw_cached) < AGY_QUOTA_TTL:
         return cached, False
     if HOME != Path.home():
         return None, False
     agy_bin = _find_agy_bin()
     if not agy_bin:
-        return cached, False
+        if cached:
+            fallback: Dict[str, Any] = {
+                "ts": now,
+                "label": cached["label"],
+                "text": cached["text"],
+                "minPct": cached.get("minPct", 100),
+            }
+            cache["antigravity"] = fallback
+            return fallback, True
+        cache["antigravity"] = {"ts": now, "label": "AGY", "text": ""}
+        return None, True
     try:
         r = subprocess.run([agy_bin, "usage", "--json"], capture_output=True, text=True, timeout=4.0)
         if r.returncode == 0 and r.stdout.strip():
@@ -1532,7 +1555,7 @@ def _read_claude_quota(now: float, cache: Dict[str, Any]) -> Tuple[Optional[Dict
 
     raw_cached = cache.get("claude")
     cached = _normalize_cached_quota_entry(raw_cached, "CLAUDE")
-    if isinstance(raw_cached, dict) and now - float(raw_cached.get("ts", 0)) < CLAUDE_QUOTA_TTL:
+    if isinstance(raw_cached, dict) and now - _safe_ts(raw_cached) < CLAUDE_QUOTA_TTL:
         return cached, False
     if HOME != Path.home():
         return None, False
@@ -1673,14 +1696,14 @@ def collect_quota(now: float, lang: str = "en", non_blocking: bool = False) -> L
 
     if non_blocking:
         raw_agy = cache.get("antigravity")
-        agy_stale = not (isinstance(raw_agy, dict) and now - float(raw_agy.get("ts", 0)) < AGY_QUOTA_TTL)
+        agy_stale = not (isinstance(raw_agy, dict) and now - _safe_ts(raw_agy) < AGY_QUOTA_TTL)
         agy_q = _normalize_cached_quota_entry(raw_agy, "AGY")
 
         cl_q = _read_claude_passive_quota(now)
         cl_stale = False
         if cl_q is None:
             raw_cl = cache.get("claude")
-            cl_stale = not (isinstance(raw_cl, dict) and now - float(raw_cl.get("ts", 0)) < CLAUDE_QUOTA_TTL)
+            cl_stale = not (isinstance(raw_cl, dict) and now - _safe_ts(raw_cl) < CLAUDE_QUOTA_TTL)
             cl_q = _normalize_cached_quota_entry(raw_cl, "CLAUDE")
 
         if agy_stale or cl_stale:
