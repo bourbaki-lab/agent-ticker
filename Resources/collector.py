@@ -2629,7 +2629,13 @@ def collect_all(
         items.extend(collect_custom(now, norm_lang))
 
     items.sort(key=lambda x: (
-        3 if x.get("state") == "ERR" else (2 if x.get("state") == "APPROVAL" else (1 if x.get("state") == "RUN" or x.get("source") == "custom" else 0)),
+        4 if x.get("state") == "ERR" else (
+            3 if x.get("state") == "APPROVAL" else (
+                2 if (x.get("state") == "DONE" and x.get("freshDone")) or x.get("source") == "custom" else (
+                    1 if x.get("state") == "RUN" else 0
+                )
+            )
+        ),
         x.get("priority", 0),
         x.get("ts", 0),
     ), reverse=True)

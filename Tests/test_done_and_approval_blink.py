@@ -224,6 +224,52 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
         self.assertTrue(res["reblinksOnNewCompletion"])
         self.assertTrue(res["agedNotBlinking"])
 
+    def test_fresh_done_surfaces_ahead_of_run_until_clicked_then_demotes_behind_run(self):
+        with tempfile.TemporaryDirectory(dir=TEST_DIR) as td:
+            home = Path(td)
+            state_dir = home / ".agent-ticker"
+            state_dir.mkdir(parents=True)
+            fake_run = [{"id": "agy-run", "source": "antigravity", "tag": "AGY", "state": "RUN", "priority": 100, "ts": 200.0}]
+            fake_done = [{
+                "id": "cl-done", "source": "claude", "tag": "CLAUDE", "state": "DONE",
+                "freshDone": True, "ackKey": "999", "priority": 55, "ts": 190.0,
+            }]
+            fake_quota = [{"id": "quota-summary", "source": "quota", "tag": "QUOTA", "state": "WARN", "priority": 88, "ts": 210.0}]
+            with patch.multiple(collector, HOME=home, STATE_DIR=state_dir), \
+                 patch.object(collector, "collect_antigravity", return_value=fake_run), \
+                 patch.object(collector, "collect_claude", return_value=fake_done), \
+                 patch.object(collector, "collect_quota", return_value=fake_quota):
+                feed = collector.collect_all(["antigravity", "claude", "quota"], lang="ko")
+            self.assertEqual([it["id"] for it in feed["items"]], ["cl-done", "agy-run", "quota-summary"])
+
+        helper = TestTickerInPlaceAndSignature()
+        res = helper._run_ticker_scenario(r"""
+            window.AgentTicker.applyConfig({ language: 'ko', theme: 'glass-neon', blindMode: false });
+            const feedPayload = {
+                items: [
+                    { id: 'agy-run', source: 'antigravity', tag: 'AGY', state: 'RUN', tone: 'cyan', title: 'Running task', meta: '실행중' },
+                    { id: 'cl-done', source: 'claude', tag: 'CLAUDE', state: 'DONE', tone: 'green', icon: '✓',
+                      freshDone: true, ackKey: '999', title: 'Report ready', meta: '보고 완료 · 방금',
+                      action: { type: 'app', target: 'Claude' } }
+                ]
+            };
+            window.AgentTicker.updateFeed(feedPayload);
+            const firstIdBeforeClick = document.getElementById('set-1').children[0].getAttribute('data-id');
+            const badgeBeforeClick = document.getElementById('left-label').textContent;
+
+            // Click the blinking DONE report at index 0 -> acknowledges it
+            document.getElementById('viewport').dispatch('click', { target: document.getElementById('set-1').children[0] });
+            // Next feed poll demotes acknowledged DONE behind active RUN
+            window.AgentTicker.updateFeed(feedPayload);
+            const firstIdAfterAck = document.getElementById('set-1').children[0].getAttribute('data-id');
+            const badgeAfterAck = document.getElementById('left-label').textContent;
+            JSON.stringify({ firstIdBeforeClick, badgeBeforeClick, firstIdAfterAck, badgeAfterAck });
+        """)
+        self.assertEqual(res["firstIdBeforeClick"], "cl-done")
+        self.assertEqual(res["badgeBeforeClick"], "LIVE · 1 · ✓1")
+        self.assertEqual(res["firstIdAfterAck"], "agy-run")
+        self.assertEqual(res["badgeAfterAck"], "LIVE · 1")
+
 
 if __name__ == "__main__":
     unittest.main()

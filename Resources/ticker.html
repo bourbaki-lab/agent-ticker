@@ -38,16 +38,16 @@
     }
     @keyframes approval-capsule-glow {
       0%, 100% {
-        opacity: 0.56;
-        background-color: rgba(255, 184, 28, 0.04);
-        border-color: rgba(255, 204, 64, 0.25);
+        opacity: 0.24;
+        background-color: rgba(255, 184, 28, 0.02);
+        border-color: rgba(255, 204, 64, 0.18);
         box-shadow: 0 0 0 rgba(255, 198, 46, 0);
       }
-      45%, 58% {
+      38%, 66% {
         opacity: 1;
-        background-color: rgba(255, 218, 72, 0.36);
-        border-color: rgba(255, 253, 228, 1);
-        box-shadow: 0 0 16px rgba(255, 224, 88, 0.95), 0 0 5px rgba(255, 255, 255, 0.85), inset 0 0 12px rgba(255, 246, 178, 0.48);
+        background-color: rgba(255, 214, 58, 0.42);
+        border-color: rgba(255, 254, 232, 1);
+        box-shadow: 0 0 18px rgba(255, 222, 78, 0.98), 0 0 6px rgba(255, 255, 255, 0.9), inset 0 0 14px rgba(255, 246, 178, 0.52);
       }
     }
     @keyframes approval-shimmer-sweep {
@@ -85,16 +85,16 @@
     }
     @keyframes done-capsule-blink {
       0%, 100% {
-        opacity: 0.56;
-        background-color: rgba(38, 228, 138, 0.04);
-        border-color: rgba(58, 238, 152, 0.24);
+        opacity: 0.25;
+        background-color: rgba(38, 228, 138, 0.02);
+        border-color: rgba(58, 238, 152, 0.18);
         box-shadow: 0 0 0 rgba(48, 240, 148, 0);
       }
-      45%, 58% {
+      38%, 66% {
         opacity: 1;
-        background-color: rgba(46, 244, 154, 0.34);
-        border-color: rgba(224, 255, 240, 1);
-        box-shadow: 0 0 16px rgba(52, 248, 160, 0.92), 0 0 4px rgba(225, 255, 242, 0.82), inset 0 0 12px rgba(132, 255, 202, 0.44);
+        background-color: rgba(38, 245, 150, 0.40);
+        border-color: rgba(230, 255, 244, 1);
+        box-shadow: 0 0 18px rgba(48, 248, 158, 0.96), 0 0 5px rgba(232, 255, 246, 0.88), inset 0 0 14px rgba(132, 255, 202, 0.50);
       }
     }
     @keyframes done-dot-blink {
@@ -480,17 +480,19 @@
       );
       background-size: 230% 100%;
       animation:
-        approval-capsule-glow 0.88s ease-in-out infinite,
-        approval-shimmer-sweep 1.65s linear infinite;
+        approval-capsule-glow 0.78s ease-in-out infinite,
+        approval-shimmer-sweep 1.55s linear infinite;
     }
     #shell.hovering .ticker-item.is-approval,
     .ticker-item.is-approval:hover {
-      opacity: 1;
-      background-color: rgba(255, 222, 98, 0.32);
+      opacity: 1 !important;
+      animation-play-state: paused;
+      background-color: rgba(255, 222, 98, 0.36);
+      border-color: rgba(255, 253, 228, 0.96);
     }
     .ticker-item.is-approval .item-dot {
       border-radius: 2px;
-      animation: approval-beacon-twinkle 0.86s ease-in-out infinite;
+      animation: approval-beacon-twinkle 0.78s ease-in-out infinite;
     }
     .ticker-item.is-approval .item-meta {
       color: #fffef2;
@@ -498,24 +500,26 @@
       padding: 0 5px;
       border-radius: 4px;
       border: 1px solid rgba(255, 234, 138, 0.78);
-      animation: approval-meta-pulse 0.86s ease-in-out infinite;
+      animation: approval-meta-pulse 0.78s ease-in-out infinite;
     }
 
     /* Blinking Report-Completed State (fresh DONE until clicked/acknowledged) */
     .ticker-item.is-done-blink {
       padding: 2px 8px;
       border-radius: 6px;
-      border: 1px solid rgba(92, 250, 174, 0.68);
-      background: rgba(42, 236, 146, 0.12);
-      animation: done-capsule-blink 1.04s ease-in-out infinite;
+      border: 1px solid rgba(92, 250, 174, 0.76);
+      background: rgba(42, 236, 146, 0.16);
+      animation: done-capsule-blink 0.90s ease-in-out infinite;
     }
     #shell.hovering .ticker-item.is-done-blink,
     .ticker-item.is-done-blink:hover {
-      opacity: 1;
-      background-color: rgba(54, 242, 154, 0.30);
+      opacity: 1 !important;
+      animation-play-state: paused;
+      background-color: rgba(54, 242, 154, 0.34);
+      border-color: rgba(224, 255, 240, 0.96);
     }
     .ticker-item.is-done-blink .item-dot {
-      animation: done-dot-blink 1.04s ease-in-out infinite;
+      animation: done-dot-blink 0.90s ease-in-out infinite;
     }
     .ticker-item.is-done-blink .item-title {
       color: #ecfff6;
@@ -527,7 +531,7 @@
       padding: 0 5px;
       border-radius: 4px;
       border: 1px solid rgba(132, 255, 196, 0.75);
-      animation: done-meta-blink 1.04s ease-in-out infinite;
+      animation: done-meta-blink 0.90s ease-in-out infinite;
     }
 
     /* Theme overrides for LED Matrix (stronger phosphor color on title) */
@@ -548,6 +552,14 @@
     /* Theme overrides for Glass Neon */
     .theme-glass-neon .item-tag { border-radius: 999px; padding: 1px 8px; }
     .theme-glass-neon .item-title { color: #f8fafc; }
+    .theme-glass-neon .ticker-item.is-approval .item-title {
+      color: #fffbeb;
+      text-shadow: 0 0 11px rgba(255, 224, 92, 0.85);
+    }
+    .theme-glass-neon .ticker-item.is-done-blink .item-title {
+      color: #e6fff4;
+      text-shadow: 0 0 11px rgba(56, 248, 160, 0.82);
+    }
 
     /* Right compact clock / hover status cap */
     #right-cap {
@@ -851,6 +863,8 @@
       } else if (approvalCount > 0) {
         const isKo = String(state.language || "en").startsWith("ko");
         leftLabel.textContent = isKo ? `✦ 승인 · ${approvalCount}` : `✦ WAIT · ${approvalCount}`;
+      } else if (activeCount > 0 && doneBlinkCount > 0) {
+        leftLabel.textContent = `LIVE · ${activeCount} · ✓${doneBlinkCount}`;
       } else if (activeCount > 0) {
         leftLabel.textContent = `LIVE · ${activeCount}`;
       } else if (doneBlinkCount > 0) {
@@ -1014,6 +1028,22 @@
           const firstKey = state.ackedDone.keys().next().value;
           if (firstKey !== undefined) state.ackedDone.delete(firstKey);
         }
+        // Surface unacknowledged blinking DONE reports ahead of background RUN items; once clicked/acked, let RUN lead
+        incomingItems = incomingItems
+          .map((item, idx) => ({ item, idx }))
+          .sort((a, b) => {
+            const rank = (x) => {
+              if (!x) return 0;
+              if (x.state === "ERR") return 4;
+              if (x.state === "APPROVAL") return 3;
+              if (isBlinkingDone(x) || x.source === "custom") return 2;
+              if (x.state === "RUN") return 1;
+              return 0;
+            };
+            const diff = rank(b.item) - rank(a.item);
+            return diff !== 0 ? diff : (a.idx - b.idx);
+          })
+          .map((entry) => entry.item);
         const sig = JSON.stringify(incomingItems.map((x) => [
           x.id, x.tag, x.state, x.tone, !!x.reasoning,
           x.freshDone !== false, x.ackKey || "",
