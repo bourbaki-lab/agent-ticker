@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+TEST_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TEST_DIR.parent
+sys.path.insert(0, str(REPO_ROOT / "Resources"))
+sys.path.insert(0, str(TEST_DIR))
+import collector
+from test_ticker_inplace_and_sig import TestTickerInPlaceAndSignature
+
+
+class TestDoneAndApprovalBlink(unittest.TestCase):
+    def test_fresh_vs_aged_done_flags_across_agy_claude_codex_and_custom(self):
+        today = datetime(2026, 6, 15, 12, tzinfo=timezone.utc)
+        now = today.timestamp()
+        u_agy_fresh = "44444444-2222-3333-4444-555555555551"
+        u_agy_aged = "44444444-2222-3333-4444-555555555552"
+        u_cl_fresh = "44444444-2222-3333-4444-555555555553"
+        u_cx_fresh = "44444444-2222-3333-4444-555555555554"
+
+        with tempfile.TemporaryDirectory(dir=TEST_DIR) as td:
+            home = Path(td)
+            state_dir = home / ".agent-ticker"
+            state_dir.mkdir(parents=True)
+
+            # 1. Antigravity fresh DONE (30s ago) vs aged DONE (22m ago)
+            for uid, age_sec, prompt in (
+                (u_agy_fresh, 30, "Ship payment dashboard"),
+                (u_agy_aged, 22 * 60, "Archive older logs"),
+            ):
+                logs = home / f".gemini/antigravity/brain/{uid}/.system_generated/logs"
+                logs.mkdir(parents=True)
+                tp = logs / "transcript.jsonl"
+                tp.write_text("\n".join([
+                    json.dumps({"type": "USER_INPUT", "content": prompt}),
+                    json.dumps({"type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": []}),
+                ]) + "\n", encoding="utf-8")
+                os.utime(tp, (now - age_sec, now - age_sec))
+
+            # 2. Claude fresh DONE (45s ago)
+            cl_proj = home / ".claude/projects/-tmp-report"
+            cl_proj.mkdir(parents=True)
+            cl_file = cl_proj / f"{u_cl_fresh}.jsonl"
+            cl_file.write_text("\n".join([
+                json.dumps({"type": "user", "cwd": "/tmp/report-service", "message": {"role": "user", "content": "Audit API"}}),
+                json.dumps({
+                    "type": "assistant",
+                    "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "All good."}]},
+                }),
+            ]) + "\n", encoding="utf-8")
+            os.utime(cl_file, (now - 45, now - 45))
+
+            # 3. Codex fresh DONE (20s ago)
+            cx_day = home / ".codex/sessions" / today.strftime("%Y/%m/%d")
+            cx_day.mkdir(parents=True)
+            cx_file = cx_day / "done-worker.jsonl"
+            cx_file.write_text("\n".join([
+                json.dumps({"type": "session_meta", "payload": {"id": u_cx_fresh, "cwd": "/tmp/codex-app", "originator": "Codex Desktop"}}),
+                json.dumps({"type": "event_msg", "payload": {"type": "task_started"}}),
+                json.dumps({"type": "event_msg", "payload": {"type": "task_complete"}}),
+            ]) + "\n", encoding="utf-8")
+            os.utime(cx_file, (now - 20, now - 20))
+
+            # 4. Custom push DONE
+            custom_path = state_dir / "custom.json"
+            custom_path.write_text(json.dumps({
+                "items": [{"id": "ci-done", "tag": "DEPLOY", "state": "DONE", "title": "Release finished", "expiresAt": now + 120}]
+            }), encoding="utf-8")
+
+            with patch.multiple(
+                collector,
+                HOME=home,
+                STATE_DIR=state_dir,
+                APPROVALS_PATH=state_dir / "approvals.json",
+                CUSTOM_FEED_PATH=custom_path,
+            ):
+                agy_ko = {it["action"]["sessionId"]: it for it in collector.collect_antigravity(now, lang="ko")}
+                agy_en = {it["action"]["sessionId"]: it for it in collector.collect_antigravity(now, lang="en")}
+                cl_ko = collector.collect_claude(now, lang="ko")
+                cx_ko = collector.collect_codex(now, lang="ko")
+                cu_ko = collector.collect_custom(now, lang="ko")
+
+            self.assertEqual(agy_ko[u_agy_fresh]["state"], "DONE")
+            self.assertTrue(agy_ko[u_agy_fresh]["freshDone"])
+            self.assertTrue(agy_ko[u_agy_fresh]["ackKey"])
+            self.assertEqual(agy_ko[u_agy_fresh]["meta"], "보고 완료 · 방금")
+            self.assertEqual(agy_en[u_agy_fresh]["meta"], "Done · just now")
+
+            self.assertEqual(agy_ko[u_agy_aged]["state"], "DONE")
+            self.assertFalse(agy_ko[u_agy_aged]["freshDone"])
+            self.assertEqual(agy_ko[u_agy_aged]["meta"], "22분 전")
+
+            self.assertEqual(len(cl_ko), 1)
+            self.assertTrue(cl_ko[0]["freshDone"])
+            self.assertEqual(cl_ko[0]["meta"], "보고 완료 · 방금")
+
+            self.assertEqual(len(cx_ko), 1)
+            self.assertTrue(cx_ko[0]["freshDone"])
+            self.assertEqual(cx_ko[0]["meta"], "보고 완료 · 방금")
+
+            self.assertEqual(len(cu_ko), 1)
+            self.assertEqual(cu_ko[0]["tone"], "green")
+            self.assertEqual(cu_ko[0]["icon"], "✓")
+            self.assertTrue(cu_ko[0]["freshDone"])
+            self.assertEqual(cu_ko[0]["meta"], "보고 완료")
+
+    def test_read_head_tail_cache_isolation_and_invalidation(self):
+        with tempfile.TemporaryDirectory(dir=TEST_DIR) as td:
+            fp = Path(td) / "session.jsonl"
+            fp.write_text('{"n":1}\n{"n":2}\n', encoding="utf-8")
+            h1, t1 = collector.read_head_tail(str(fp))
+            self.assertEqual(t1[-1], '{"n":2}')
+            # Mutating returned list must not corrupt cached copy
+            t1.append("mutated")
+            _, t2 = collector.read_head_tail(str(fp))
+            self.assertEqual(t2[-1], '{"n":2}')
+
+            # Appending new data invalidates cache immediately
+            with open(fp, "a", encoding="utf-8") as f:
+                f.write('{"n":3}\n')
+            _, t3 = collector.read_head_tail(str(fp))
+            self.assertEqual(t3[-1], '{"n":3}')
+
+    def test_ticker_done_blink_click_acknowledge_reblink_and_blind_safety(self):
+        helper = TestTickerInPlaceAndSignature()
+        res = helper._run_ticker_scenario(r"""
+            window.AgentTicker.applyConfig({ language: 'ko', blindMode: false });
+
+            // 1. Fresh DONE item arrives -> must blink (.is-done-blink + .item-dot) & show ✓ 완료 · 1 badge
+            const doneFeed1 = {
+                items: [{
+                    id: 'cl-done-1', source: 'claude', tag: 'CLAUDE', state: 'DONE', tone: 'green', icon: '✓',
+                    freshDone: true, ackKey: '1700000001000',
+                    title: 'secret-billing-repo', meta: '보고 완료 · 방금',
+                    blindTitle: '클로드 세션 #1 완료', blindMeta: 'NOW',
+                    action: { type: 'session', provider: 'claude', sessionId: '44444444-2222-3333-4444-555555555553', target: 'Claude' }
+                }]
+            };
+            window.AgentTicker.updateFeed(doneFeed1);
+            const firstNode = document.getElementById('set-1').children[0];
+            const blinkingBeforeClick = firstNode.classList.contains('is-done-blink');
+            const hasDotBeforeClick = Boolean(firstNode.querySelector('.item-dot'));
+            const badgeBeforeClick = document.getElementById('left-label').textContent;
+
+            // 2. Blind Mode preserves .is-done-blink while masking sensitive repo name
+            window.AgentTicker.applyConfig({ blindMode: true });
+            const blindHtml = document.getElementById('set-1').innerHTML;
+            window.AgentTicker.applyConfig({ blindMode: false });
+
+            // 3. Clicking the blinking DONE item jumps to session AND acknowledges (stops blinking)
+            const clickTarget = document.getElementById('set-1').children[0];
+            document.getElementById('viewport').dispatch('click', { target: clickTarget });
+            const blinkingAfterClick = document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+            const hasDotAfterClick = Boolean(document.getElementById('set-1').children[0].querySelector('.item-dot'));
+            const badgeAfterClick = document.getElementById('left-label').textContent;
+            const openActions = posted.filter(p => p.cmd === 'openAction').length;
+
+            // 4. Subsequent poll with same ackKey stays calm (does NOT re-blink)
+            window.AgentTicker.updateFeed({
+                items: [{
+                    ...doneFeed1.items[0],
+                    meta: '보고 완료 · 1분 전'
+                }]
+            });
+            const staysCalmSameAck = !document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+
+            // 5. Newer completion (updated ackKey) blinks again!
+            window.AgentTicker.updateFeed({
+                items: [{
+                    ...doneFeed1.items[0],
+                    ackKey: '1700000099000',
+                    meta: '보고 완료 · 방금'
+                }]
+            });
+            const reblinksOnNewCompletion = document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+
+            // 6. Aged DONE (freshDone: false) renders calm green without .is-done-blink
+            window.AgentTicker.updateFeed({
+                items: [{
+                    ...doneFeed1.items[0],
+                    id: 'cl-aged',
+                    freshDone: false,
+                    meta: '20분 전'
+                }]
+            });
+            const agedNotBlinking = !document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+
+            JSON.stringify({
+                blinkingBeforeClick,
+                hasDotBeforeClick,
+                badgeBeforeClick,
+                blindHtml,
+                blinkingAfterClick,
+                hasDotAfterClick,
+                badgeAfterClick,
+                openActions,
+                staysCalmSameAck,
+                reblinksOnNewCompletion,
+                agedNotBlinking
+            });
+        """)
+
+        self.assertTrue(res["blinkingBeforeClick"])
+        self.assertTrue(res["hasDotBeforeClick"])
+        self.assertEqual(res["badgeBeforeClick"], "✓ 완료 · 1")
+
+        self.assertIn("is-done-blink", res["blindHtml"])
+        self.assertNotIn("secret-billing-repo", res["blindHtml"])
+        self.assertIn("클로드 세션 #1 완료", res["blindHtml"])
+
+        self.assertFalse(res["blinkingAfterClick"])
+        self.assertFalse(res["hasDotAfterClick"])
+        self.assertEqual(res["badgeAfterClick"], "LIVE")
+        self.assertEqual(res["openActions"], 1)
+        self.assertTrue(res["staysCalmSameAck"])
+        self.assertTrue(res["reblinksOnNewCompletion"])
+        self.assertTrue(res["agedNotBlinking"])
+
+
+if __name__ == "__main__":
+    unittest.main()

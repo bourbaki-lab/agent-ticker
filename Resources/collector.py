@@ -48,6 +48,7 @@ MAX_AGE_SECONDS = 6 * 3600
 ACTIVE_WINDOW_SECONDS = 110
 LONG_RUNNING_GRACE_SECONDS = 15 * 60
 RECENT_DONE_SECONDS = 35 * 60
+DONE_BLINK_SECONDS = 15 * 60
 VALID_SOURCES = ("antigravity", "claude", "codex", "quota", "system", "custom")
 
 # ---------- Bilingual Strings (EN / KO) ----------
@@ -71,6 +72,7 @@ _I18N: Dict[str, Dict[str, str]] = {
         "approval_wait": "Approval needed",
         "plan_approval": "Plan approval",
         "question_wait": "Input needed",
+        "done_report": "Done",
         "work_done": "Task completed",
         "work_progress": "In progress",
         "agy_fallback": "Agent session",
@@ -121,6 +123,7 @@ _I18N: Dict[str, Dict[str, str]] = {
         "approval_wait": "승인 대기",
         "plan_approval": "계획 승인 대기",
         "question_wait": "응답 대기",
+        "done_report": "보고 완료",
         "work_done": "작업 완료",
         "work_progress": "작업 진행",
         "agy_fallback": "작업 세션",
@@ -435,21 +438,44 @@ def format_age_blind(mtime: float, now: float) -> str:
     return f"{diff // 3600}h ago"
 
 
+_HEAD_TAIL_CACHE: Dict[Tuple[str, int, int], Tuple[Tuple[int, int, int], List[str], List[str]]] = {}
+_HEAD_TAIL_CACHE_MAX = 192
+
+
+def _format_done_meta(mt: float, now: float, lang: str) -> Tuple[str, bool, str]:
+    fresh = bool(now - mt <= DONE_BLINK_SECONDS)
+    age = format_age(mt, now, lang)
+    meta = f"{_t(lang, 'done_report')} · {age}" if fresh else age
+    return meta, fresh, f"{int(mt * 1000)}"
+
+
 def read_head_tail(path: str, head_bytes: int = 65536, tail_bytes: int = 98304) -> Tuple[List[str], List[str]]:
-    """Fast O(1) bounded file reader: reads only head and tail of large JSONL files."""
+    """Fast O(1) bounded file reader with stat-coherent cache for unchanged JSONL logs."""
     try:
-        size = os.path.getsize(path)
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+        cache_key = (path, head_bytes, tail_bytes)
+        cached = _HEAD_TAIL_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            return list(cached[1]), list(cached[2])
+
+        size = st.st_size
         with open(path, "rb") as f:
             if size <= head_bytes + tail_bytes:
                 raw = f.read().decode("utf-8", errors="ignore")
                 lines = raw.splitlines()
-                return lines[:40], lines[-180:]
-            head_raw = f.read(head_bytes).decode("utf-8", errors="ignore")
-            f.seek(max(0, size - tail_bytes))
-            tail_raw = f.read(tail_bytes).decode("utf-8", errors="ignore")
-        head_lines = head_raw.splitlines()[:-1] if "\n" in head_raw else head_raw.splitlines()
-        tail_lines = tail_raw.splitlines()[1:] if "\n" in tail_raw else tail_raw.splitlines()
-        return head_lines, tail_lines
+                head_lines, tail_lines = lines[:40], lines[-180:]
+            else:
+                head_raw = f.read(head_bytes).decode("utf-8", errors="ignore")
+                f.seek(max(0, size - tail_bytes))
+                tail_raw = f.read(tail_bytes).decode("utf-8", errors="ignore")
+                head_lines = head_raw.splitlines()[:-1] if "\n" in head_raw else head_raw.splitlines()
+                tail_lines = tail_raw.splitlines()[1:] if "\n" in tail_raw else tail_raw.splitlines()
+
+        if len(_HEAD_TAIL_CACHE) >= _HEAD_TAIL_CACHE_MAX and cache_key not in _HEAD_TAIL_CACHE:
+            _HEAD_TAIL_CACHE.pop(next(iter(_HEAD_TAIL_CACHE)), None)
+        _HEAD_TAIL_CACHE[cache_key] = (sig, head_lines, tail_lines)
+        return list(head_lines), list(tail_lines)
     except OSError:
         return [], []
 
@@ -1024,6 +1050,8 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
         )
         is_recent_done = (not is_awaiting_approval) and (not is_running) and (not agy_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
         is_reasoning = False
+        fresh_done = False
+        ack_key = ""
 
         if is_awaiting_approval:
             state, tone, icon = "APPROVAL", "gold", "✦"
@@ -1060,7 +1088,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
         elif is_recent_done:
             state, tone, icon = "DONE", "green", "✓"
             display_title = redact_and_compress(base_headline, 28)
-            meta = format_age(mt, now, lang)
+            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang)
             blind_title = _t(lang, "session_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
@@ -1093,6 +1121,8 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             "meta": meta,
             "blindTitle": blind_title,
             "blindMeta": blind_meta,
+            "freshDone": fresh_done,
+            "ackKey": ack_key,
             "action": action_obj,
             "priority": 108 if state == "APPROVAL" else (100 if state == "RUN" else 60),
             "ts": mt,
@@ -1298,6 +1328,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
         )
         is_recent_done = (not is_awaiting_approval) and (not is_running) and (not claude_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
         is_reasoning = False
+        fresh_done = False
+        ack_key = ""
 
         if is_awaiting_approval:
             state, tone, icon = "APPROVAL", "gold", "✦"
@@ -1335,7 +1367,7 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
         elif is_recent_done:
             state, tone, icon = "DONE", "green", "✓"
             display_title = title_clean
-            meta = format_age(mt, now, lang)
+            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang)
             blind_title = _t(lang, "claude_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
@@ -1357,6 +1389,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             "meta": meta,
             "blindTitle": blind_title,
             "blindMeta": blind_meta,
+            "freshDone": fresh_done,
+            "ackKey": ack_key,
             "action": {
                 "type": "session" if claude_uuid else "app",
                 "provider": "claude",
@@ -1682,6 +1716,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                     existing["tone"] = "gold"
                     existing["icon"] = "✦"
                     existing["reasoning"] = False
+                    existing["freshDone"] = False
+                    existing["ackKey"] = ""
                     existing["priority"] = 106
                     existing["ts"] = mt
                     existing["action"] = action_obj
@@ -1701,6 +1737,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 existing["id"] = f"codex-{session_id or path.stem}"
                 existing["state"] = "RUN"
                 existing["tone"] = "amber"
+                existing["freshDone"] = False
+                existing["ackKey"] = ""
                 existing["priority"] = 90
                 existing["ts"] = mt
                 existing["action"] = action_obj
@@ -1733,6 +1771,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             continue
 
         is_reasoning = False
+        fresh_done = False
+        ack_key = ""
         if is_awaiting_approval:
             state, tone, icon = "APPROVAL", "gold", "✦"
             prompt_body = approval_snippet or thought
@@ -1767,7 +1807,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         elif task_state != "started" and now - mt <= RECENT_DONE_SECONDS:
             state, tone, icon = "DONE", "green", "✓"
             display_title = redact_and_compress(base_title, 30)
-            meta = format_age(mt, now, lang)
+            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang)
             blind_title = _t(lang, "codex_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
@@ -1790,6 +1830,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             "meta": meta,
             "blindTitle": blind_title,
             "blindMeta": blind_meta,
+            "freshDone": fresh_done,
+            "ackKey": ack_key,
             "action": action_obj,
             "priority": 106 if state == "APPROVAL" else (90 if state == "RUN" else 50),
             "ts": mt,
@@ -2505,23 +2547,31 @@ def collect_custom(now: float, lang: str = "en") -> List[Dict[str, Any]]:
             continue
         tag = re.sub(r"[^A-Za-z0-9가-힣_\-×]", "", str(it.get("tag") or "FEED"))[:10].upper() or "FEED"
         item_state = str(it.get("state") or "INFO").upper()
-        tone = str(it.get("tone") or ("gold" if item_state == "APPROVAL" else "amber"))
+        default_tone = "gold" if item_state == "APPROVAL" else ("green" if item_state == "DONE" else "amber")
+        tone = str(it.get("tone") or default_tone)
         if tone not in ("amber", "green", "cyan", "red", "gold"):
-            tone = "gold" if item_state == "APPROVAL" else "amber"
+            tone = default_tone
         blind_raw = it.get("blindTitle")
         blind_title = redact_and_compress(str(blind_raw), 24) if blind_raw is not None else _t(lang, "custom_blind", n=idx + 1)
-        default_meta = _t(lang, "approval_wait") if item_state == "APPROVAL" else _t(lang, "custom_meta")
+        default_meta = (
+            _t(lang, "approval_wait")
+            if item_state == "APPROVAL"
+            else (_t(lang, "done_report") if item_state == "DONE" else _t(lang, "custom_meta"))
+        )
+        default_icon = "✦" if item_state == "APPROVAL" else ("✓" if item_state == "DONE" else "◆")
         out.append({
             "id": str(it.get("id") or f"custom-{idx}"),
             "source": "custom",
             "tag": tag,
             "state": item_state,
             "tone": tone,
-            "icon": str(it.get("icon") or ("✦" if item_state == "APPROVAL" else "◆"))[:2],
+            "icon": str(it.get("icon") or default_icon)[:2],
             "title": title,
             "meta": redact_and_compress(str(it.get("meta") or default_meta), 14),
             "blindTitle": blind_title,
-            "blindMeta": "APPROVAL" if item_state == "APPROVAL" else "FEED",
+            "blindMeta": "APPROVAL" if item_state == "APPROVAL" else ("DONE" if item_state == "DONE" else "FEED"),
+            "freshDone": bool(item_state == "DONE"),
+            "ackKey": str(it.get("ackKey") or it.get("expiresAt") or title) if item_state == "DONE" else "",
             "action": it.get("action") if isinstance(it.get("action"), dict) else {"type": "none", "target": ""},
             "priority": priority,
             "ts": now,
