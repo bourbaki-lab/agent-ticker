@@ -3,7 +3,15 @@ import Foundation
 struct FeedStats {
     let total: Int
     let active: Int
+    let approvals: Int
     let alerts: Int
+
+    init(total: Int, active: Int, approvals: Int = 0, alerts: Int) {
+        self.total = total
+        self.active = active
+        self.approvals = approvals
+        self.alerts = alerts
+    }
 }
 
 struct FeedFetchOptions: Equatable {
@@ -388,11 +396,12 @@ final class FeedBridge {
             return
         }
 
-        var stats = FeedStats(total: 0, active: 0, alerts: 0)
+        var stats = FeedStats(total: 0, active: 0, approvals: 0, alerts: 0)
         if let st = obj["stats"] as? [String: Any] {
             stats = FeedStats(
                 total: st["total"] as? Int ?? 0,
                 active: st["active"] as? Int ?? 0,
+                approvals: st["approvals"] as? Int ?? 0,
                 alerts: st["alerts"] as? Int ?? 0
             )
         }

@@ -2,7 +2,7 @@
 
 > macOS 모니터 가장자리에 증권거래소 전광판처럼 떠서 로컬 AI 코딩 에이전트(**Antigravity**, **Claude Code**, **Codex**), **Mac 시스템 리소스(CPU·RAM·배터리)**, 그리고 **커스텀 Push/Webhook 알림**을 전문 노출 없이 한 줄 뉴스 헤드라인으로 흘려주는 네이티브 플로팅 앱입니다.
 
-[English Documentation (README.md)](README.md) · [v1.0.4 설치 파일(DMG) 다운로드](https://github.com/bourbaki-lab/agent-ticker/releases/tag/v1.0.4)
+[English Documentation (README.md)](README.md) · [v1.1.0 설치 파일(DMG) 다운로드](https://github.com/bourbaki-lab/agent-ticker/releases/tag/v1.1.0)
 
 ![Agent Ticker macOS 실사용 데모](docs/demo.webp)
 
@@ -92,7 +92,7 @@ curl -sS -X POST http://127.0.0.1:18745/api/push \
   }'
 ```
 
-`tone` 값: `amber`, `green`, `cyan`, `red`
+`tone` 값: `amber`, `green`, `cyan`, `red`, `gold` (`"state": "APPROVAL"` 지정 시 반짝이는 승인 대기 하이라이트 적용 · 설정의 `✦ 승인 대기 훅` 또는 `agent-ticker hooks install`로 Claude/Codex 실시간 권한 승인 감지도 가능)
 
 ---
 
@@ -103,7 +103,7 @@ curl -sS -X POST http://127.0.0.1:18745/api/push \
 python3 -m unittest discover -s Tests -p "test_*.py"
 
 # macOS DMG + ZIP + SHA256SUMS.txt 생성
-bash scripts/release.sh 1.0.4
+bash scripts/release.sh 1.1.0
 ```
 
 ## 라이선스

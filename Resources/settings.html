@@ -375,6 +375,7 @@
         toggles: {
           reasoningMode: "💭 Live Reasoning",
           translateReasoning: "🌐 Translate EN→KO",
+          approvalHooks: "✦ Approval Hooks",
           inset: "Inset Margin",
           blindMode: "🔒 Blind Mode",
           clickThrough: "Click-Through",
@@ -445,6 +446,7 @@
         toggles: {
           reasoningMode: "💭 추론 중계",
           translateReasoning: "🌐 영어 추론 번역",
+          approvalHooks: "✦ 승인 대기 훅",
           inset: "여백형 바",
           blindMode: "🔒 블라인드",
           clickThrough: "클릭 통과",
@@ -685,6 +687,7 @@
       [
         { key: "reasoningMode",      label: dict.toggles.reasoningMode,      val: cfg.reasoningMode !== false, disabled: false },
         { key: "translateReasoning", label: dict.toggles.translateReasoning, val: !!cfg.translateReasoning,     disabled: !transSupported },
+        { key: "approvalHooks",      label: dict.toggles.approvalHooks,      val: !!cfg.approvalHooks,          disabled: false },
         { key: "inset",              label: dict.toggles.inset,              val: cfg.inset,                    disabled: false },
         { key: "blindMode",          label: dict.toggles.blindMode,          val: cfg.blindMode,                disabled: false },
         { key: "clickThrough",       label: dict.toggles.clickThrough,       val: cfg.clickThrough,             disabled: false },

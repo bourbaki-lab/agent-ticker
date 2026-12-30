@@ -35,10 +35,13 @@ from typing import Any, Dict, List, Optional, Tuple
 HOME = Path.home()
 STATE_DIR = HOME / ".agent-ticker"
 CUSTOM_FEED_PATH = STATE_DIR / "custom.json"
+APPROVALS_PATH = STATE_DIR / "approvals.json"
 QUOTA_CACHE_PATH = STATE_DIR / "quota-cache.json"
 CLAUDE_PASSIVE_QUOTA_PATH = STATE_DIR / "claude-quota.json"
 AGY_QUOTA_TTL = 300.0
 CLAUDE_QUOTA_TTL = 900.0
+APPROVAL_HOOK_TTL = 1200.0
+_HOOK_CMD_MARKER = "agent-ticker-approval-hook"
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 MAX_AGE_SECONDS = 6 * 3600
@@ -65,6 +68,9 @@ _I18N: Dict[str, Dict[str, str]] = {
         "thinking": "Thinking",
         "running": "Running",
         "aborted": "Aborted",
+        "approval_wait": "Approval needed",
+        "plan_approval": "Plan approval",
+        "question_wait": "Input needed",
         "work_done": "Task completed",
         "work_progress": "In progress",
         "agy_fallback": "Agent session",
@@ -72,16 +78,20 @@ _I18N: Dict[str, Dict[str, str]] = {
         "codex_fallback": "Codex session",
         "session_active": "Session #{n} active",
         "session_thinking": "Session #{n} reasoning",
+        "session_approval": "Session #{n} awaiting approval",
         "session_done": "Session #{n} done",
         "session_idle": "Session #{n} idle",
         "claude_active": "Claude #{n} active",
         "claude_thinking": "Claude #{n} reasoning",
+        "claude_approval": "Claude #{n} awaiting approval",
         "claude_done": "Claude #{n} done",
         "claude_idle": "Claude #{n} idle",
         "codex_active": "Codex worker #{n} active",
         "codex_thinking": "Codex worker #{n} reasoning",
+        "codex_approval": "Codex worker #{n} awaiting approval",
         "codex_multi_active": "Codex {w} workers active",
         "codex_multi_thinking": "Codex {w} workers reasoning",
+        "codex_multi_approval": "Codex {w} workers awaiting approval",
         "codex_aborted": "Codex worker #{n} aborted",
         "codex_done": "Codex worker #{n} done",
         "codex_idle": "Codex worker #{n} idle",
@@ -108,6 +118,9 @@ _I18N: Dict[str, Dict[str, str]] = {
         "thinking": "추론",
         "running": "실행중",
         "aborted": "중단",
+        "approval_wait": "승인 대기",
+        "plan_approval": "계획 승인 대기",
+        "question_wait": "응답 대기",
         "work_done": "작업 완료",
         "work_progress": "작업 진행",
         "agy_fallback": "작업 세션",
@@ -115,16 +128,20 @@ _I18N: Dict[str, Dict[str, str]] = {
         "codex_fallback": "코덱스 작업 세션",
         "session_active": "세션 #{n} 작업 진행 중",
         "session_thinking": "세션 #{n} 추론 진행 중",
+        "session_approval": "세션 #{n} 승인 대기 중",
         "session_done": "세션 #{n} 최근 완료",
         "session_idle": "세션 #{n} 대기",
         "claude_active": "클로드 세션 #{n} 실행 중",
         "claude_thinking": "클로드 세션 #{n} 추론 중",
+        "claude_approval": "클로드 세션 #{n} 승인 대기 중",
         "claude_done": "클로드 세션 #{n} 완료",
         "claude_idle": "클로드 세션 #{n} 대기",
         "codex_active": "코덱스 워커 #{n} 실행 중",
         "codex_thinking": "코덱스 워커 #{n} 추론 중",
+        "codex_approval": "코덱스 워커 #{n} 승인 대기 중",
         "codex_multi_active": "코덱스 워커 {w}건 실행 중",
         "codex_multi_thinking": "코덱스 워커 {w}건 추론 중",
+        "codex_multi_approval": "코덱스 워커 {w}건 승인 대기 중",
         "codex_aborted": "코덱스 워커 #{n} 중단",
         "codex_done": "코덱스 워커 #{n} 완료",
         "codex_idle": "코덱스 워커 #{n} 대기",
@@ -507,17 +524,202 @@ def _atomic_write_private_json(path: Path, obj: Any) -> None:
 # ---------- Source 1: Antigravity (Desktop App + agy CLI) ----------
 
 def _prioritize_agent_items(items: List[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
-    """Prioritize active (RUN) and warning (WARN) sessions above DONE/IDLE before applying display cap."""
+    """Prioritize awaiting-approval (APPROVAL), active (RUN), and warning (WARN) sessions above DONE/IDLE."""
     non_idle = [it for it in items if it.get("state") != "IDLE"]
     if non_idle:
         pool = non_idle
     else:
         pool = items[:1]
     pool.sort(key=lambda x: (
-        2 if x.get("state") == "RUN" else (1 if x.get("state") == "WARN" else 0),
+        3 if x.get("state") == "APPROVAL" else (2 if x.get("state") == "RUN" else (1 if x.get("state") == "WARN" else 0)),
         x.get("ts", 0),
     ), reverse=True)
     return pool[:limit]
+
+
+def _normalize_cwd_for_match(cwd: Optional[str]) -> str:
+    if not cwd or not isinstance(cwd, str):
+        return ""
+    try:
+        return unicodedata.normalize("NFC", os.path.realpath(cwd) if os.path.exists(cwd) else os.path.normpath(cwd)).lower()
+    except OSError:
+        return unicodedata.normalize("NFC", os.path.normpath(cwd)).lower()
+
+
+def _cwd_match_hash(norm_cwd: str) -> str:
+    if not norm_cwd:
+        return ""
+    return hashlib.sha256(norm_cwd.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_active_approvals(now: float) -> List[Dict[str, Any]]:
+    if not APPROVALS_PATH.is_file() or APPROVALS_PATH.is_symlink():
+        return []
+    try:
+        raw = json.loads(APPROVALS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            return []
+        kept: List[Dict[str, Any]] = []
+        for x in raw:
+            if not isinstance(x, dict):
+                continue
+            try:
+                exp = float(x.get("expiresAt", 0))
+                ts = float(x.get("ts", 0))
+            except (TypeError, ValueError):
+                continue
+            if exp > now and ts <= now + 60.0:
+                kept.append(x)
+        return kept
+    except Exception:
+        return []
+
+
+def _match_hook_approval(
+    approvals: List[Dict[str, Any]],
+    provider: str,
+    session_id: str,
+    norm_cwd: str,
+    file_mtime: float,
+    is_terminal_done: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if not approvals:
+        return None
+    cwd_h = _cwd_match_hash(norm_cwd)
+    for entry in approvals:
+        if entry.get("provider") != provider:
+            continue
+        try:
+            ets = float(entry.get("ts", 0))
+        except (TypeError, ValueError):
+            continue
+        # Auto-expire if transcript file received new events after the approval prompt was shown
+        if is_terminal_done and file_mtime >= ets:
+            continue
+        if file_mtime > ets + 1.5:
+            continue
+        esid = str(entry.get("sessionId") or "")
+        ecwd = str(entry.get("cwdHash") or "")
+        if session_id and esid and session_id == esid:
+            return entry
+        if not esid and cwd_h and ecwd and cwd_h == ecwd:
+            return entry
+    return None
+
+
+def _record_hook_event(provider: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Process an official agent lifecycle hook event (PermissionRequest / Elicitation / PostToolUse / Stop)."""
+    norm_provider = str(provider or "").strip().lower()
+    if norm_provider not in ("claude", "codex", "antigravity"):
+        raise ValueError("unsupported hook provider")
+    if not isinstance(payload, dict):
+        raise ValueError("hook payload must be a JSON object")
+
+    event = str(payload.get("hook_event_name") or payload.get("hookEventName") or payload.get("event") or "").strip()
+    notif_type = str(payload.get("notification_type") or payload.get("notificationType") or "").strip().lower()
+    ev_low = event.lower()
+
+    is_set = (
+        ev_low in ("permissionrequest", "permission_request", "elicitation")
+        or (ev_low == "notification" and notif_type in ("permission_prompt", "elicitation_dialog"))
+    )
+    is_clear = ev_low in (
+        "posttooluse", "post_tool_use",
+        "posttoolusefailure", "post_tool_use_failure",
+        "userpromptsubmit", "user_prompt_submit",
+        "stop", "stopfailure", "stop_failure",
+        "sessionend", "session_end",
+        "postinvocation", "post_invocation",
+        "clear", "clearapproval",
+    )
+    if not is_set and not is_clear:
+        return {"ok": True, "action": "ignored", "event": event}
+
+    raw_sid = (
+        payload.get("session_id")
+        or payload.get("sessionId")
+        or payload.get("thread_id")
+        or payload.get("threadId")
+        or payload.get("conversation_id")
+        or payload.get("conversationId")
+        or ""
+    )
+    session_id = re.sub(r"[^A-Za-z0-9_\-]", "", str(raw_sid).strip())[:64]
+
+    raw_cwd = payload.get("cwd") or ""
+    if not raw_cwd and isinstance(payload.get("workspacePaths"), list) and payload["workspacePaths"]:
+        raw_cwd = str(payload["workspacePaths"][0] or "")
+    cwd_hash = _cwd_match_hash(_normalize_cwd_for_match(str(raw_cwd)))
+
+    if not session_id and not cwd_hash:
+        return {"ok": True, "action": "ignored_no_id"}
+
+    raw_tool = payload.get("tool_name") or payload.get("toolName") or ""
+    if not raw_tool and isinstance(payload.get("toolCall"), dict):
+        raw_tool = payload["toolCall"].get("name") or ""
+    clean_tool = re.sub(r"[^A-Za-z0-9_:\-]", "", str(raw_tool))[:36]
+
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(STATE_DIR, 0o700)
+    except OSError:
+        pass
+    lock_path = STATE_DIR / ".approvals.lock"
+    with open(lock_path, "a+") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            now = time.time()
+            existing = _load_active_approvals(now)
+            kept: List[Dict[str, Any]] = []
+            for x in existing:
+                if x.get("provider") != norm_provider:
+                    kept.append(x)
+                    continue
+                xsid = str(x.get("sessionId") or "")
+                xcwd = str(x.get("cwdHash") or "")
+                same_sid = bool(session_id and xsid and session_id == xsid)
+                same_cwd = bool(not session_id and cwd_hash and xcwd == cwd_hash) or bool(is_clear and cwd_hash and not xsid and xcwd == cwd_hash)
+                if same_sid or same_cwd:
+                    continue
+                kept.append(x)
+
+            if is_set:
+                kept.insert(0, {
+                    "provider": norm_provider,
+                    "sessionId": session_id,
+                    "cwdHash": cwd_hash,
+                    "tool": clean_tool,
+                    "kind": "question" if ev_low == "elicitation" or notif_type == "elicitation_dialog" else "approval",
+                    "ts": now,
+                    "expiresAt": now + APPROVAL_HOOK_TTL,
+                })
+                kept = kept[:24]
+            _atomic_write_private_json(APPROVALS_PATH, kept)
+            return {"ok": True, "action": "set" if is_set else "cleared", "provider": norm_provider}
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def _extract_question_preview(raw_args: Any) -> str:
+    """Safely extract and redact a short question snippet from ask_question / AskUserQuestion / request_user_input args."""
+    obj = _unquote_json_val(raw_args)
+    if not isinstance(obj, dict):
+        return ""
+    for key in ("question", "prompt", "message"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return redact_and_compress(val, REASONING_TOOL_MAX)
+    qs = obj.get("questions")
+    if isinstance(qs, list) and qs:
+        first = qs[0]
+        if isinstance(first, dict):
+            for key in ("question", "header", "prompt"):
+                val = first.get(key)
+                if isinstance(val, str) and val.strip():
+                    return redact_and_compress(val, REASONING_TOOL_MAX)
+        elif isinstance(first, str) and first.strip():
+            return redact_and_compress(first, REASONING_TOOL_MAX)
+    return ""
 
 
 def _find_recent_codex_session_files(now: float, max_age: float) -> List[Tuple[float, Path]]:
@@ -658,6 +860,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
         deduped.append(cand)
 
     items: List[Dict[str, Any]] = []
+    approvals = _load_active_approvals(now)
 
     for idx, (mt, surface, conv_dir, tpath) in enumerate(deduped[:10]):
         head_lines, tail_lines = read_head_tail(str(tpath))
@@ -670,6 +873,9 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
         last_type = ""
         last_has_tool_call = False
         user_gist = ""
+        pending_approval_kind = ""
+        turn_requested_feedback = False
+        approval_snippet = ""
 
         for ln in head_lines:
             try:
@@ -694,6 +900,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
                 continue
             t = o.get("type", "")
             last_type = t if isinstance(t, str) else ""
+            step_status = str(o.get("status") or "").upper()
             if t == "USER_INPUT":
                 # New user turn starts: clear stale reasoning/tool text from prior completed turn
                 last_thinking = ""
@@ -701,12 +908,23 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
                 last_tool_summary = ""
                 focus_title = ""
                 last_has_tool_call = False
+                pending_approval_kind = ""
+                turn_requested_feedback = False
+                approval_snippet = ""
                 c = o.get("content", "")
                 if isinstance(c, str):
                     g = redact_and_compress(c, 24)
                     if _is_substantive_gist(g) and not user_gist:
                         user_gist = g
+            elif t == "GENERIC":
+                if step_status in ("WAITING", "WAITING_FOR_USER", "PENDING_APPROVAL", "AWAITING_APPROVAL"):
+                    pending_approval_kind = "approval"
+                else:
+                    pending_approval_kind = ""
             elif t == "PLANNER_RESPONSE":
+                pending_approval_kind = (
+                    "approval" if step_status in ("WAITING", "WAITING_FOR_USER", "PENDING_APPROVAL", "AWAITING_APPROVAL") else ""
+                )
                 th = o.get("thinking")
                 if isinstance(th, str) and th.strip():
                     snip = extract_reasoning_snippet(th, REASONING_SNIPPET_MAX)
@@ -721,6 +939,16 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
                         continue
                     fn = tc.get("name") or tc.get("tool_name") or ""
                     args = _unquote_json_val(tc.get("arguments") or tc.get("args") or {})
+                    if fn == "ask_question":
+                        pending_approval_kind = "question"
+                        q_snip = _extract_question_preview(args)
+                        if q_snip:
+                            approval_snippet = q_snip
+                    elif fn in ("write_file", "edit_file") and isinstance(args, dict):
+                        am = _unquote_json_val(args.get("ArtifactMetadata"))
+                        if isinstance(am, dict) and am.get("RequestFeedback") is True:
+                            turn_requested_feedback = True
+                            pending_approval_kind = "plan"
                     if fn == "update_focus" and isinstance(args, dict) and args.get("focus"):
                         fv = _unquote_json_val(args["focus"])
                         focus_title = redact_and_compress(str(fv), REASONING_TOOL_MAX)
@@ -768,15 +996,52 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
                     continue
 
         base_headline = active_step or focus_title or headline or user_gist or _t(lang, "agy_fallback")
+        if (
+            not pending_approval_kind
+            and turn_requested_feedback
+            and last_type == "PLANNER_RESPONSE"
+            and not last_has_tool_call
+            and (now - mt <= RECENT_DONE_SECONDS)
+        ):
+            pending_approval_kind = "plan"
+
+        hook_hit = _match_hook_approval(
+            approvals,
+            "antigravity",
+            conv_dir.name,
+            "",
+            mt,
+            is_terminal_done=(last_type == "PLANNER_RESPONSE" and not last_has_tool_call and not turn_requested_feedback),
+        )
+        if hook_hit and not pending_approval_kind:
+            pending_approval_kind = str(hook_hit.get("kind") or "approval")
+
+        is_awaiting_approval = bool(pending_approval_kind) and (now - mt <= RECENT_DONE_SECONDS)
         agy_open_turn = bool(last_type) and (last_has_tool_call or last_type != "PLANNER_RESPONSE")
-        is_running = (
+        is_running = (not is_awaiting_approval) and (
             (agy_open_turn and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
             or ((not agy_open_turn) and (now - mt <= ACTIVE_WINDOW_SECONDS) and (last_type != "PLANNER_RESPONSE"))
         )
-        is_recent_done = (not is_running) and (not agy_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
+        is_recent_done = (not is_awaiting_approval) and (not is_running) and (not agy_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
         is_reasoning = False
 
-        if is_running:
+        if is_awaiting_approval:
+            state, tone, icon = "APPROVAL", "gold", "✦"
+            prompt_body = approval_snippet or base_headline
+            display_title = (
+                _format_reasoning_headline("", prompt_body, REASONING_HEADLINE_MAX)
+                if (reasoning_mode and approval_snippet)
+                else redact_and_compress(base_headline, 28)
+            )
+            if pending_approval_kind == "plan":
+                meta = _t(lang, "plan_approval")
+            elif pending_approval_kind == "question":
+                meta = _t(lang, "question_wait")
+            else:
+                meta = _t(lang, "approval_wait")
+            blind_title = _t(lang, "session_approval", n=len(items) + 1)
+            blind_meta = "APPROVAL"
+        elif is_running:
             state, tone = "RUN", "cyan"
             thought = last_thinking or focus_title or last_tool_summary
             if reasoning_mode and thought:
@@ -829,7 +1094,7 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             "blindTitle": blind_title,
             "blindMeta": blind_meta,
             "action": action_obj,
-            "priority": 100 if state == "RUN" else 60,
+            "priority": 108 if state == "APPROVAL" else (100 if state == "RUN" else 60),
             "ts": mt,
         })
 
@@ -873,6 +1138,7 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     items: List[Dict[str, Any]] = []
+    approvals = _load_active_approvals(now)
 
     for mt, path in candidates[:24]:
         head_lines, tail_lines = read_head_tail(str(path))
@@ -885,6 +1151,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
         last_midturn_text = ""
         last_event_type = ""
         assistant_stop = False
+        pending_approval_kind = ""
+        approval_snippet = ""
 
         for ln in head_lines:
             try:
@@ -921,6 +1189,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             elif t in ("user", "call-started", "tools-used"):
                 # A new user message or tool cycle re-opens the turn after a prior end_turn
                 assistant_stop = False
+                pending_approval_kind = ""
+                approval_snippet = ""
                 if t == "user":
                     msg = o.get("message") or {}
                     content = msg.get("content") if isinstance(msg, dict) else None
@@ -934,7 +1204,12 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
                         last_midturn_text = ""
                         last_tool_desc = ""
                         last_tool = ""
+            elif t in ("permission-request", "elicitation") or o.get("subtype") in ("permission_prompt", "elicitation_dialog"):
+                pending_approval_kind = "question" if (t == "elicitation" or o.get("subtype") == "elicitation_dialog") else "approval"
+                assistant_stop = False
             elif t == "assistant":
+                pending_approval_kind = ""
+                approval_snippet = ""
                 msg = o.get("message") or {}
                 if isinstance(msg, dict):
                     stop_r = msg.get("stop_reason")
@@ -960,6 +1235,13 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
                             last_tool = tool_name_to_phase(tname, lang)
                             assistant_stop = False
                             inp = blk.get("input")
+                            if tname in ("AskUserQuestion", "ask_user_question"):
+                                pending_approval_kind = "question"
+                                q_snip = _extract_question_preview(inp)
+                                if q_snip:
+                                    approval_snippet = q_snip
+                            elif tname in ("ExitPlanMode", "exit_plan_mode"):
+                                pending_approval_kind = "plan"
                             if isinstance(inp, dict):
                                 desc = inp.get("description")
                                 if isinstance(desc, str) and desc.strip():
@@ -994,15 +1276,46 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
 
         dedupe_key = f"{surface}:{norm_cwd}:{title_clean.lower()}"
 
+        claude_uuid = path.stem if _UUID_RE.match(path.stem) else ""
+        hook_hit = _match_hook_approval(
+            approvals,
+            "claude",
+            claude_uuid or path.stem,
+            norm_cwd,
+            mt,
+            is_terminal_done=assistant_stop,
+        )
+        if hook_hit and not pending_approval_kind:
+            pending_approval_kind = str(hook_hit.get("kind") or "approval")
+            if hook_hit.get("tool") and not last_tool:
+                last_tool = tool_name_to_phase(str(hook_hit["tool"]), lang)
+
+        is_awaiting_approval = bool(pending_approval_kind) and (now - mt <= RECENT_DONE_SECONDS)
         claude_open_turn = (not assistant_stop) and (last_event_type in ("user", "call-started", "tools-used", "assistant"))
-        is_running = (
+        is_running = (not is_awaiting_approval) and (
             (claude_open_turn and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
             or ((not claude_open_turn) and (now - mt <= ACTIVE_WINDOW_SECONDS) and (not assistant_stop))
         )
-        is_recent_done = (not is_running) and (not claude_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
+        is_recent_done = (not is_awaiting_approval) and (not is_running) and (not claude_open_turn) and (now - mt <= RECENT_DONE_SECONDS)
         is_reasoning = False
 
-        if is_running:
+        if is_awaiting_approval:
+            state, tone, icon = "APPROVAL", "gold", "✦"
+            prefix = ws or redact_and_compress(custom_title, 14)
+            prompt_thought = approval_snippet or last_tool_desc or last_midturn_text
+            if reasoning_mode and prompt_thought:
+                display_title = _format_reasoning_headline(prefix, prompt_thought, REASONING_HEADLINE_MAX)
+            else:
+                display_title = title_clean
+            if pending_approval_kind == "plan":
+                meta = _t(lang, "plan_approval")
+            elif pending_approval_kind == "question":
+                meta = _t(lang, "question_wait")
+            else:
+                meta = _t(lang, "approval_wait")
+            blind_title = _t(lang, "claude_approval", n=len(items) + 1)
+            blind_meta = "APPROVAL"
+        elif is_running:
             state, tone = "RUN", "amber"
             thought = last_thinking or last_midturn_text or last_tool_desc
             if reasoning_mode and thought:
@@ -1032,7 +1345,6 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             blind_title = _t(lang, "claude_idle", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
 
-        claude_uuid = path.stem if _UUID_RE.match(path.stem) else ""
         items.append({
             "id": f"claude-{path.stem}",
             "source": "claude",
@@ -1054,14 +1366,14 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
                 "windowHint": redact_and_compress(custom_title or ws, 20),
                 "fallbacks": TERMINAL_FALLBACKS[1:] if is_cli else list(TERMINAL_FALLBACKS),
             },
-            "priority": 95 if state == "RUN" else 55,
+            "priority": 105 if state == "APPROVAL" else (95 if state == "RUN" else 55),
             "ts": mt,
             "_dedupe_key": dedupe_key,
         })
 
-    # Rank RUN > WARN > DONE > IDLE BEFORE deduplicating so a completed session can never hide a running one
+    # Rank APPROVAL > RUN > WARN > DONE > IDLE BEFORE deduplicating so a completed session can never hide an active/approval one
     items.sort(key=lambda x: (
-        3 if x.get("state") == "RUN" else (2 if x.get("state") == "WARN" else (1 if x.get("state") == "DONE" else 0)),
+        4 if x.get("state") == "APPROVAL" else (3 if x.get("state") == "RUN" else (2 if x.get("state") == "WARN" else (1 if x.get("state") == "DONE" else 0))),
         x.get("ts", 0),
     ), reverse=True)
     deduped_items: List[Dict[str, Any]] = []
@@ -1129,6 +1441,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         return []
 
     history_map = _load_codex_history_map()
+    approvals = _load_active_approvals(now)
 
     items: List[Dict[str, Any]] = []
     seen_ws: Dict[str, int] = {}
@@ -1145,6 +1458,9 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         task_state = "unknown"
         saw_active_tail_activity = False
         first_user_msg = ""
+        pending_approval_kind = ""
+        approval_snippet = ""
+        pending_input_calls: Dict[str, str] = {}
 
         for ln in head_lines:
             try:
@@ -1194,16 +1510,38 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             if t == "event_msg":
                 if pt == "task_started":
                     task_state = "started"
-                    # Clear stale reasoning/phase from any previous completed turn
+                    # Clear stale reasoning/phase/approval from any previous completed turn
                     last_phase = ""
                     last_reasoning_summary = ""
                     last_agent_thought = ""
+                    pending_approval_kind = ""
+                    approval_snippet = ""
+                    pending_input_calls.clear()
                 elif pt == "task_complete":
                     task_state = "complete"
+                    pending_approval_kind = ""
+                    pending_input_calls.clear()
                 elif pt == "turn_aborted":
                     task_state = "aborted"
+                    pending_approval_kind = ""
+                    pending_input_calls.clear()
+                elif pt in (
+                    "exec_approval_request",
+                    "apply_patch_approval_request",
+                    "patch_approval_request",
+                    "mcp_tool_call_approval_request",
+                    "approval_requested",
+                    "elicitation_request",
+                    "request_user_input",
+                ):
+                    saw_active_tail_activity = True
+                    pending_approval_kind = "question" if pt in ("elicitation_request", "request_user_input") else "approval"
+                    q_snip = _extract_question_preview(p)
+                    if q_snip:
+                        approval_snippet = q_snip
                 elif pt == "item_completed":
                     saw_active_tail_activity = True
+                    pending_approval_kind = ""
                     item = p.get("item") if isinstance(p.get("item"), dict) else {}
                     itype = item.get("type", "")
                     if itype == "CommandExecution":
@@ -1225,7 +1563,11 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 elif pt in ("token_count", "agent_reasoning"):
                     saw_active_tail_activity = True
             elif t == "response_item":
-                if pt == "reasoning":
+                if pt == "message" and p.get("role") == "user":
+                    pending_approval_kind = ""
+                    approval_snippet = ""
+                    pending_input_calls.clear()
+                elif pt == "reasoning":
                     saw_active_tail_activity = True
                     last_phase = _t(lang, "phase_reason")
                     rs = _extract_codex_summary_text(p.get("summary"))
@@ -1240,9 +1582,22 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                                 last_agent_thought = snip
                 elif pt in ("custom_tool_call", "function_call"):
                     saw_active_tail_activity = True
-                    last_phase = tool_name_to_phase(str(p.get("name", "")), lang)
+                    fname = str(p.get("name", ""))
+                    last_phase = tool_name_to_phase(fname, lang)
+                    if fname in ("request_user_input", "request_user_input_async", "ask_user_question", "ask_question", "confirm"):
+                        cid = str(p.get("call_id") or p.get("id") or fname)
+                        q_snip = _extract_question_preview(p.get("arguments") or p.get("input"))
+                        pending_input_calls[cid] = q_snip or fname
+                        if q_snip:
+                            approval_snippet = q_snip
                 elif pt in ("custom_tool_call_output", "function_call_output"):
                     saw_active_tail_activity = True
+                    pending_approval_kind = ""
+                    cid = str(p.get("call_id") or p.get("id") or "")
+                    if cid:
+                        pending_input_calls.pop(cid, None)
+                    else:
+                        pending_input_calls.clear()
 
         # If a long turn pushed task_started past the 96KB tail window, scan backwards to recover exact state
         if task_state == "unknown":
@@ -1253,12 +1608,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                 task_state = "started"
 
         # An explicitly started Codex turn without task_complete/turn_aborted must not flip to DONE at 111s
-        task_in_progress = task_state == "started"
-        is_running = (
-            (task_in_progress and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
-            or (task_state == "unknown" and (now - mt <= ACTIVE_WINDOW_SECONDS))
-        )
-        thought = last_reasoning_summary or last_agent_thought
+        if pending_input_calls and not pending_approval_kind:
+            pending_approval_kind = "question"
 
         orig_low = originator.lower()
         src_low = source_kind.lower()
@@ -1268,14 +1619,32 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         surface = "cli" if is_cli else "desktop"
 
         ws = clean_workspace_name(cwd)
-        norm_cwd = ""
-        if cwd:
-            try:
-                norm_cwd = unicodedata.normalize("NFC", os.path.realpath(cwd) if os.path.exists(cwd) else os.path.normpath(cwd)).lower()
-            except OSError:
-                norm_cwd = unicodedata.normalize("NFC", os.path.normpath(cwd)).lower()
+        norm_cwd = _normalize_cwd_for_match(cwd)
         ws_identity = norm_cwd or (ws.lower() if ws else f"sess-{session_id[:6]}")
         ws_key = f"{surface}:{ws_identity}"
+
+        hook_hit = _match_hook_approval(
+            approvals,
+            "codex",
+            session_id or path.stem,
+            norm_cwd,
+            mt,
+            is_terminal_done=(task_state in ("complete", "aborted")),
+        )
+        if hook_hit and not pending_approval_kind:
+            pending_approval_kind = str(hook_hit.get("kind") or "approval")
+
+        is_awaiting_approval = (
+            bool(pending_approval_kind)
+            and task_state not in ("complete", "aborted")
+            and (now - mt <= RECENT_DONE_SECONDS)
+        )
+        task_in_progress = task_state == "started"
+        is_running = (not is_awaiting_approval) and (
+            (task_in_progress and (now - mt <= LONG_RUNNING_GRACE_SECONDS))
+            or (task_state == "unknown" and (now - mt <= ACTIVE_WINDOW_SECONDS))
+        )
+        thought = last_reasoning_summary or last_agent_thought
 
         codex_uuid = session_id if _UUID_RE.match(session_id) else ""
         base_tag = "CODEX CLI" if is_cli else "CODEX"
@@ -1300,11 +1669,35 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         else:
             base_title = f"Codex · {last_phase or _t(lang, 'codex_fallback')}"
 
+        approval_meta = _t(lang, "question_wait") if pending_approval_kind == "question" else _t(lang, "approval_wait")
+
         if ws_key in seen_ws:
             existing = items[seen_ws[ws_key]]
+            if is_awaiting_approval:
+                existing["_approval_workers"] = existing.get("_approval_workers", 0) + 1
+                existing["_active_workers"] = existing.get("_active_workers", 0) + 1
+                if existing["state"] != "APPROVAL":
+                    existing["id"] = f"codex-{session_id or path.stem}"
+                    existing["state"] = "APPROVAL"
+                    existing["tone"] = "gold"
+                    existing["icon"] = "✦"
+                    existing["reasoning"] = False
+                    existing["priority"] = 106
+                    existing["ts"] = mt
+                    existing["action"] = action_obj
+                    prompt_body = approval_snippet or thought
+                    existing["title"] = (
+                        _format_reasoning_headline(ws, prompt_body, REASONING_HEADLINE_MAX)
+                        if (reasoning_mode and prompt_body)
+                        else redact_and_compress(base_title, 30)
+                    )
+                    existing["meta"] = approval_meta
+                    existing["blindTitle"] = _t(lang, "codex_approval", n=seen_ws[ws_key] + 1)
+                    existing["blindMeta"] = "APPROVAL"
+                continue
             if is_running:
                 existing["_active_workers"] = existing.get("_active_workers", 0) + 1
-            if is_running and existing["state"] != "RUN":
+            if is_running and existing["state"] not in ("RUN", "APPROVAL"):
                 existing["id"] = f"codex-{session_id or path.stem}"
                 existing["state"] = "RUN"
                 existing["tone"] = "amber"
@@ -1325,7 +1718,7 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                     existing["meta"] = last_phase or _t(lang, "running")
                     existing["blindTitle"] = _t(lang, "codex_active", n=seen_ws[ws_key] + 1)
                     existing["blindMeta"] = "ACTIVE"
-            elif is_running and reasoning_mode and thought and not existing.get("reasoning"):
+            elif is_running and existing["state"] == "RUN" and reasoning_mode and thought and not existing.get("reasoning"):
                 existing["id"] = f"codex-{session_id or path.stem}"
                 existing["title"] = _format_reasoning_headline(ws, thought, REASONING_HEADLINE_MAX)
                 existing["icon"] = "💭"
@@ -1340,7 +1733,17 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             continue
 
         is_reasoning = False
-        if is_running:
+        if is_awaiting_approval:
+            state, tone, icon = "APPROVAL", "gold", "✦"
+            prompt_body = approval_snippet or thought
+            if reasoning_mode and prompt_body:
+                display_title = _format_reasoning_headline(ws, prompt_body, REASONING_HEADLINE_MAX)
+            else:
+                display_title = redact_and_compress(base_title, 30)
+            meta = approval_meta
+            blind_title = _t(lang, "codex_approval", n=len(items) + 1)
+            blind_meta = "APPROVAL"
+        elif is_running:
             state, tone = "RUN", "amber"
             if reasoning_mode and thought:
                 is_reasoning = True
@@ -1388,14 +1791,23 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             "blindTitle": blind_title,
             "blindMeta": blind_meta,
             "action": action_obj,
-            "priority": 90 if state == "RUN" else 50,
+            "priority": 106 if state == "APPROVAL" else (90 if state == "RUN" else 50),
             "ts": mt,
-            "_active_workers": 1 if state == "RUN" else 0,
+            "_active_workers": 1 if state in ("RUN", "APPROVAL") else 0,
+            "_approval_workers": 1 if state == "APPROVAL" else 0,
         })
 
     for idx, it in enumerate(items):
-        active_w = it.pop("_active_workers", 1 if it.get("state") == "RUN" else 0)
-        if it["state"] == "RUN":
+        active_w = it.pop("_active_workers", 1 if it.get("state") in ("RUN", "APPROVAL") else 0)
+        appr_w = it.pop("_approval_workers", 1 if it.get("state") == "APPROVAL" else 0)
+        if it["state"] == "APPROVAL":
+            if active_w > 1:
+                it["tag"] = f"{it['tag']}×{active_w}"
+            if appr_w > 1:
+                it["blindTitle"] = _t(lang, "codex_multi_approval", w=appr_w)
+            else:
+                it["blindTitle"] = _t(lang, "codex_approval", n=idx + 1)
+        elif it["state"] == "RUN":
             if active_w > 1:
                 it["tag"] = f"{it['tag']}×{active_w}"
                 key = "codex_multi_thinking" if it.get("reasoning") else "codex_multi_active"
@@ -2092,22 +2504,24 @@ def collect_custom(now: float, lang: str = "en") -> List[Dict[str, Any]]:
         except (TypeError, ValueError, OverflowError):
             continue
         tag = re.sub(r"[^A-Za-z0-9가-힣_\-×]", "", str(it.get("tag") or "FEED"))[:10].upper() or "FEED"
-        tone = str(it.get("tone") or "amber")
-        if tone not in ("amber", "green", "cyan", "red"):
-            tone = "amber"
+        item_state = str(it.get("state") or "INFO").upper()
+        tone = str(it.get("tone") or ("gold" if item_state == "APPROVAL" else "amber"))
+        if tone not in ("amber", "green", "cyan", "red", "gold"):
+            tone = "gold" if item_state == "APPROVAL" else "amber"
         blind_raw = it.get("blindTitle")
         blind_title = redact_and_compress(str(blind_raw), 24) if blind_raw is not None else _t(lang, "custom_blind", n=idx + 1)
+        default_meta = _t(lang, "approval_wait") if item_state == "APPROVAL" else _t(lang, "custom_meta")
         out.append({
             "id": str(it.get("id") or f"custom-{idx}"),
             "source": "custom",
             "tag": tag,
-            "state": str(it.get("state") or "INFO"),
+            "state": item_state,
             "tone": tone,
-            "icon": str(it.get("icon") or "◆")[:2],
+            "icon": str(it.get("icon") or ("✦" if item_state == "APPROVAL" else "◆"))[:2],
             "title": title,
-            "meta": redact_and_compress(str(it.get("meta") or _t(lang, "custom_meta")), 14),
+            "meta": redact_and_compress(str(it.get("meta") or default_meta), 14),
             "blindTitle": blind_title,
-            "blindMeta": "FEED",
+            "blindMeta": "APPROVAL" if item_state == "APPROVAL" else "FEED",
             "action": it.get("action") if isinstance(it.get("action"), dict) else {"type": "none", "target": ""},
             "priority": priority,
             "ts": now,
@@ -2165,7 +2579,7 @@ def collect_all(
         items.extend(collect_custom(now, norm_lang))
 
     items.sort(key=lambda x: (
-        2 if x.get("state") == "ERR" else (1 if x.get("state") == "RUN" or x.get("source") == "custom" else 0),
+        3 if x.get("state") == "ERR" else (2 if x.get("state") == "APPROVAL" else (1 if x.get("state") == "RUN" or x.get("source") == "custom" else 0)),
         x.get("priority", 0),
         x.get("ts", 0),
     ), reverse=True)
@@ -2190,6 +2604,7 @@ def collect_all(
         })
 
     active_count = sum(1 for it in items if it.get("state") == "RUN")
+    approval_count = sum(1 for it in items if it.get("state") == "APPROVAL")
     alert_count = sum(1 for it in items if it.get("state") == "ERR")
 
     return {
@@ -2199,6 +2614,7 @@ def collect_all(
         "stats": {
             "total": len(items),
             "active": active_count,
+            "approvals": approval_count,
             "alerts": alert_count,
         },
         "items": items,
@@ -2397,7 +2813,8 @@ def run_server(port: int, parent_pid: int = 0, lang: str = "en", reasoning_mode:
         def do_POST(self) -> None:
             if not self._check_local_security():
                 return
-            if self.path == "/api/push":
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/push" or parsed.path.startswith("/api/hook/"):
                 raw_len = self.headers.get("Content-Length", "0")
                 try:
                     length = int(raw_len)
@@ -2413,8 +2830,13 @@ def run_server(port: int, parent_pid: int = 0, lang: str = "en", reasoning_mode:
                 raw = self.rfile.read(length)
                 try:
                     payload = json.loads(raw.decode("utf-8"))
-                    saved = _upsert_custom_item(payload)
-                    self._send_json(200, {"ok": True, "item": saved})
+                    if parsed.path == "/api/push":
+                        saved = _upsert_custom_item(payload)
+                        self._send_json(200, {"ok": True, "item": saved})
+                    else:
+                        prov = parsed.path[len("/api/hook/"):].strip("/")
+                        res = _record_hook_event(prov, payload)
+                        self._send_json(200, res)
                 except Exception as e:
                     self._send_json(400, {"error": str(e)})
                 return
@@ -2442,6 +2864,147 @@ def _safe_json_dumps(obj: Any) -> str:
     )
 
 
+def _hook_command_for_provider(provider: str) -> str:
+    return (
+        f'[ -x "$HOME/.local/bin/agent-ticker" ] && "$HOME/.local/bin/agent-ticker" hook {provider} '
+        f'|| printf \'{{}}\\n\' # {_HOOK_CMD_MARKER}'
+    )
+
+
+def _has_ticker_hook_in_event_list(entries: Any) -> bool:
+    if not isinstance(entries, list):
+        return False
+    for group in entries:
+        if not isinstance(group, dict):
+            continue
+        if _HOOK_CMD_MARKER in str(group.get("command") or ""):
+            return True
+        for h in (group.get("hooks") or []):
+            if isinstance(h, dict) and _HOOK_CMD_MARKER in str(h.get("command") or ""):
+                return True
+    return False
+
+
+def _merge_or_remove_hooks_in_file(path: Path, provider: str, events: Tuple[str, ...], install: bool) -> bool:
+    if path.is_symlink():
+        return False
+    data: Dict[str, Any] = {}
+    orig_mode: Optional[int] = None
+    if path.is_file():
+        try:
+            orig_mode = path.stat().st_mode & 0o777
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                return False
+            data = loaded
+        except Exception:
+            return False
+    elif not install:
+        return True
+
+    hooks_obj = data.get("hooks")
+    if not isinstance(hooks_obj, dict):
+        if not install:
+            return True
+        hooks_obj = {}
+        data["hooks"] = hooks_obj
+
+    cmd = _hook_command_for_provider(provider)
+    for ev in events:
+        cur_list = hooks_obj.get(ev)
+        if not isinstance(cur_list, list):
+            if not install:
+                continue
+            cur_list = []
+        # Strip any existing agent-ticker hook entries first (idempotent)
+        cleaned: List[Any] = []
+        for grp in cur_list:
+            if not isinstance(grp, dict):
+                cleaned.append(grp)
+                continue
+            if _HOOK_CMD_MARKER in str(grp.get("command") or ""):
+                continue
+            if isinstance(grp.get("hooks"), list):
+                rem = [h for h in grp["hooks"] if not (isinstance(h, dict) and _HOOK_CMD_MARKER in str(h.get("command") or ""))]
+                if not rem:
+                    continue
+                new_grp = dict(grp)
+                new_grp["hooks"] = rem
+                cleaned.append(new_grp)
+            else:
+                cleaned.append(grp)
+        if install:
+            cleaned.append({
+                "hooks": [{"type": "command", "command": cmd, "timeout": 3}],
+            })
+        if cleaned:
+            hooks_obj[ev] = cleaned
+        else:
+            hooks_obj.pop(ev, None)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, orig_mode if orig_mode is not None else 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp_name, path)
+        return True
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        return False
+
+
+def get_approval_hooks_status() -> Dict[str, Any]:
+    claude_cfg = _resolve_agent_root("CLAUDE_CONFIG_DIR", (".claude",)) / "settings.json"
+    codex_cfg = _codex_root() / "hooks.json"
+    claude_on = False
+    codex_on = False
+    if claude_cfg.is_file() and not claude_cfg.is_symlink():
+        try:
+            d = json.loads(claude_cfg.read_text(encoding="utf-8"))
+            h = d.get("hooks") if isinstance(d, dict) else {}
+            claude_on = isinstance(h, dict) and _has_ticker_hook_in_event_list(h.get("PermissionRequest"))
+        except Exception:
+            claude_on = False
+    if codex_cfg.is_file() and not codex_cfg.is_symlink():
+        try:
+            d = json.loads(codex_cfg.read_text(encoding="utf-8"))
+            h = d.get("hooks") if isinstance(d, dict) else {}
+            codex_on = isinstance(h, dict) and _has_ticker_hook_in_event_list(h.get("PermissionRequest"))
+        except Exception:
+            codex_on = False
+    return {
+        "installed": bool(claude_on and codex_on),
+        "claude": claude_on,
+        "codex": codex_on,
+    }
+
+
+def set_approval_hooks_installed(install: bool) -> Dict[str, Any]:
+    claude_cfg = _resolve_agent_root("CLAUDE_CONFIG_DIR", (".claude",)) / "settings.json"
+    codex_cfg = _codex_root() / "hooks.json"
+    claude_events = (
+        "PermissionRequest", "Elicitation", "Notification",
+        "PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop",
+    )
+    codex_events = ("PermissionRequest", "PostToolUse", "UserPromptSubmit", "Stop")
+    ok_cl = _merge_or_remove_hooks_in_file(claude_cfg, "claude", claude_events, install=install)
+    ok_cx = _merge_or_remove_hooks_in_file(codex_cfg, "codex", codex_events, install=install)
+    if not install and APPROVALS_PATH.is_file() and not APPROVALS_PATH.is_symlink():
+        try:
+            APPROVALS_PATH.unlink()
+        except OSError:
+            pass
+    st = get_approval_hooks_status()
+    st["ok"] = bool(ok_cl and ok_cx)
+    return st
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="AgentTicker local status collector")
     parser.add_argument("--once", action="store_true", help="Print one snapshot JSON to stdout")
@@ -2452,13 +3015,46 @@ def main() -> None:
     parser.add_argument("--parent-pid", type=int, default=0, help="Auto-exit --serve when parent PID terminates")
     parser.add_argument("--push", default="", help="Push a custom one-line headline into ~/.agent-ticker/custom.json")
     parser.add_argument("--tag", default="NEWS", help="Tag for --push")
-    parser.add_argument("--tone", default="amber", choices=["amber", "green", "cyan", "red"])
+    parser.add_argument("--tone", default="amber", choices=["amber", "green", "cyan", "red", "gold"])
+    parser.add_argument("--state", default="INFO", choices=["INFO", "RUN", "APPROVAL", "DONE", "WARN", "ERR"])
     parser.add_argument("--ttl", type=int, default=1800, help="TTL seconds for --push")
+    parser.add_argument("--hook", default="", help="Ingest lifecycle hook JSON from stdin for claude|codex|antigravity")
+    parser.add_argument("--hooks-action", default="", choices=["", "status", "install", "uninstall"])
     args = parser.parse_args()
     reasoning_mode = not args.compact
 
+    if args.hook:
+        try:
+            raw_in = sys.stdin.buffer.read(65536).decode("utf-8", errors="ignore").strip()
+            if raw_in:
+                parsed_in = json.loads(raw_in)
+                if isinstance(parsed_in, dict):
+                    _record_hook_event(args.hook, parsed_in)
+        except Exception:
+            pass
+        # Always emit valid empty JSON object and exit 0 so agent hooks never fail or block
+        sys.stdout.write("{}\n")
+        return
+
+    if args.hooks_action:
+        if args.hooks_action == "status":
+            print(_safe_json_dumps(get_approval_hooks_status()))
+        elif args.hooks_action == "install":
+            print(_safe_json_dumps(set_approval_hooks_installed(True)))
+        elif args.hooks_action == "uninstall":
+            print(_safe_json_dumps(set_approval_hooks_installed(False)))
+        return
+
     if args.push:
-        saved = _upsert_custom_item({"tag": args.tag, "title": args.push, "tone": args.tone, "ttlSeconds": args.ttl})
+        push_tone = "gold" if (args.state == "APPROVAL" and args.tone == "amber") else args.tone
+        saved = _upsert_custom_item({
+            "tag": args.tag,
+            "title": args.push,
+            "tone": push_tone,
+            "state": args.state,
+            "icon": "✦" if args.state == "APPROVAL" else "◆",
+            "ttlSeconds": args.ttl,
+        })
         print(_safe_json_dumps({"ok": True, "item": saved}))
         return
 

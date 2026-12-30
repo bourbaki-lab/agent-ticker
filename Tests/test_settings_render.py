@@ -113,7 +113,7 @@ class TestSettingsRender(unittest.TestCase):
         res = self._eval_settings(self._base_payload(effectiveLanguage="en", translateReasoning=False, translationStatus="needs_download"))
         self.assertEqual(res["themeCount"], 4)
         self.assertEqual(res["sourceCount"], 6)
-        self.assertEqual(res["toggleCount"], 6)
+        self.assertEqual(res["toggleCount"], 7)
         self.assertEqual(res["monitorCount"], 1)
         self.assertEqual(res["transRowDisplay"], "none")
         self.assertEqual(res["transBarChildren"], 0)

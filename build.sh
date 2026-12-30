@@ -109,6 +109,7 @@ case "${1:-open}" in
     shift
     TAG="NEWS"
     TONE="amber"
+    STATE="INFO"
     TTL="1800"
     MSG_PARTS=()
     while [[ $# -gt 0 ]]; do
@@ -119,6 +120,10 @@ case "${1:-open}" in
           ;;
         --tone)
           TONE="${2:?missing value for --tone}"
+          shift 2
+          ;;
+        --state)
+          STATE="${2:?missing value for --state}"
           shift 2
           ;;
         --ttl)
@@ -137,17 +142,23 @@ case "${1:-open}" in
       esac
     done
     if [[ ${#MSG_PARTS[@]} -eq 0 ]]; then
-      echo "Usage: agent-ticker push [--tag TAG] [--tone amber|green|cyan|red] [--ttl SEC] <headline>" >&2
+      echo "Usage: agent-ticker push [--tag TAG] [--tone amber|green|cyan|red|gold] [--state INFO|RUN|APPROVAL|DONE|WARN|ERR] [--ttl SEC] <headline>" >&2
       exit 1
     fi
     MSG="${MSG_PARTS[*]}"
-    python3 "$COLLECTOR" --push "$MSG" --tag "$TAG" --tone "$TONE" --ttl "$TTL"
+    python3 "$COLLECTOR" --push "$MSG" --tag "$TAG" --tone "$TONE" --state "$STATE" --ttl "$TTL"
+    ;;
+  hook)
+    python3 "$COLLECTOR" --hook "${2:-claude}"
+    ;;
+  hooks)
+    python3 "$COLLECTOR" --hooks-action "${2:-status}" | python3 -m json.tool
     ;;
   status|feed)
     python3 "$COLLECTOR" --once | python3 -m json.tool
     ;;
   *)
-    echo "Usage: agent-ticker [open|settings|stop|restart|status|push [--tag TAG] [--tone TONE] [--ttl SEC] <headline>]"
+    echo "Usage: agent-ticker [open|settings|stop|restart|status|hooks <status|install|uninstall>|push [--tag TAG] [--tone TONE] [--state STATE] [--ttl SEC] <headline>]"
     exit 1
     ;;
 esac

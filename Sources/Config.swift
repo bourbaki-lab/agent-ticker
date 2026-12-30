@@ -187,7 +187,11 @@ struct TickerConfig: Codable {
         return str
     }
 
-    func fullSettingsDict(launchAtLogin: Bool, translationStatus: String = "checking") -> [String: Any] {
+    func fullSettingsDict(
+        launchAtLogin: Bool,
+        translationStatus: String = "checking",
+        approvalHooks: Bool = false
+    ) -> [String: Any] {
         return [
             "language": language.rawValue,
             "effectiveLanguage": effectiveLanguage,
@@ -200,6 +204,7 @@ struct TickerConfig: Codable {
             "reasoningMode": reasoningMode,
             "translateReasoning": translateReasoning,
             "translationStatus": translationStatus,
+            "approvalHooks": approvalHooks,
             "clickThrough": clickThrough,
             "visible": visible,
             "inset": inset,

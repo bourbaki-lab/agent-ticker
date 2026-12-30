@@ -25,6 +25,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         FileManager.default.fileExists(atPath: launchAgentURL.path)
     }
 
+    private var collectorScriptPath: String {
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("collector.py").path,
+           FileManager.default.fileExists(atPath: res) {
+            return res
+        }
+        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Resources/collector.py").path
+    }
+
+    private var pythonExecutable: String {
+        for path in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        return "/usr/bin/python3"
+    }
+
+    private func runHooksAction(_ action: String) -> [String: Any] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pythonExecutable)
+        proc.arguments = [collectorScriptPath, "--hooks-action", action]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return obj
+            }
+        } catch {}
+        return [:]
+    }
+
+    private var areApprovalHooksInstalled: Bool {
+        (runHooksAction("status")["installed"] as? Bool) ?? false
+    }
+
+    private func setApprovalHooks(enabled: Bool) {
+        _ = runHooksAction(enabled ? "install" : "uninstall")
+    }
+
     private var l10n: L10n {
         L10n(code: config.effectiveLanguage)
     }
@@ -166,7 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let payload: [String: Any] = [
             "config": config.fullSettingsDict(
                 launchAtLogin: isLaunchAtLoginEnabled,
-                translationStatus: translator.packStatus.rawValue
+                translationStatus: translator.packStatus.rawValue,
+                approvalHooks: areApprovalHooksInstalled
             ),
             "screens": screens
         ]
@@ -242,6 +288,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let v = patch["launchAtLogin"] as? Bool {
             setLaunchAtLogin(enabled: v)
         }
+        if let v = patch["approvalHooks"] as? Bool {
+            setApprovalHooks(enabled: v)
+            needsRefresh = true
+        }
 
         if needsRefresh {
             lastRawFeedJSON = nil
@@ -273,12 +323,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusIcon() {
         guard let btn = statusItem?.button else { return }
-        btn.image = makeStatusIcon(blind: config.blindMode, active: lastStats.active > 0, alert: lastStats.alerts > 0)
+        btn.image = makeStatusIcon(
+            blind: config.blindMode,
+            approval: lastStats.approvals > 0,
+            active: lastStats.active > 0,
+            alert: lastStats.alerts > 0
+        )
         btn.imagePosition = .imageLeading
         if config.blindMode {
-            btn.title = " 🔒"
+            btn.title = lastStats.approvals > 0 ? " 🔒✦" : " 🔒"
         } else if !config.visible {
             btn.title = " ◌"
+        } else if lastStats.approvals > 0 {
+            btn.title = " ✦\(lastStats.approvals)"
         } else if lastStats.active > 0 {
             btn.title = " \(lastStats.active)"
         } else {
@@ -290,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         )
     }
 
-    private func makeStatusIcon(blind: Bool, active: Bool, alert: Bool) -> NSImage {
+    private func makeStatusIcon(blind: Bool, approval: Bool = false, active: Bool, alert: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 14)
         let img = NSImage(size: size, flipped: false) { _ in
             let frameRect = NSRect(x: 0.75, y: 2.25, width: 16.5, height: 9.5)
@@ -303,6 +360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 accent = NSColor(calibratedRed: 0.78, green: 0.55, blue: 1.0, alpha: 1.0)
             } else if alert {
                 accent = NSColor(calibratedRed: 1.0, green: 0.36, blue: 0.48, alpha: 1.0)
+            } else if approval {
+                accent = NSColor(calibratedRed: 1.0, green: 0.90, blue: 0.38, alpha: 1.0)
             } else if active {
                 accent = NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.25, alpha: 1.0)
             } else {
@@ -357,10 +416,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let loc = l10n
 
+        let approvalNote = lastStats.approvals > 0
+            ? loc.t(" · ✦ Approval \(lastStats.approvals)", " · ✦ 승인대기 \(lastStats.approvals)건")
+            : ""
         let statusLine = config.blindMode
-            ? loc.t("🔒 Blind Mode ON · \(lastStats.total) items", "🔒 블라인드 모드 ON · 항목 \(lastStats.total)개")
-            : loc.t("● Active \(lastStats.active) · Alerts \(lastStats.alerts) · Total \(lastStats.total)",
-                    "● 실행 \(lastStats.active) · 경고 \(lastStats.alerts) · 총 \(lastStats.total)개")
+            ? loc.t("🔒 Blind Mode ON\(approvalNote) · \(lastStats.total) items", "🔒 블라인드 모드 ON\(approvalNote) · 항목 \(lastStats.total)개")
+            : loc.t("● Active \(lastStats.active)\(approvalNote) · Alerts \(lastStats.alerts) · Total \(lastStats.total)",
+                    "● 실행 \(lastStats.active)\(approvalNote) · 경고 \(lastStats.alerts) · 총 \(lastStats.total)개")
         let header = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
@@ -566,6 +628,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshItem.target = self
         menu.addItem(refreshItem)
 
+        let hooksItem = NSMenuItem(
+            title: loc.t("Real-Time Approval Hooks (✦ Claude · Codex)", "실시간 승인 대기 훅 연동 (✦ Claude · Codex)"),
+            action: #selector(toggleApprovalHooks),
+            keyEquivalent: ""
+        )
+        hooksItem.state = areApprovalHooksInstalled ? .on : .off
+        hooksItem.target = self
+        menu.addItem(hooksItem)
+
         let autoStart = NSMenuItem(title: loc.t("Launch at Login", "로그인 시 자동 실행"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         autoStart.state = isLaunchAtLoginEnabled ? .on : .off
         autoStart.target = self
@@ -743,6 +814,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleLaunchAtLogin() {
         setLaunchAtLogin(enabled: !isLaunchAtLoginEnabled)
         settingsWindow.pushState()
+    }
+
+    @objc private func toggleApprovalHooks() {
+        setApprovalHooks(enabled: !areApprovalHooksInstalled)
+        settingsWindow.pushState()
+        feedBridge.refreshNow(options: currentFetchOptions())
     }
 
     @objc private func handleScreenChange() {

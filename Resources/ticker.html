@@ -36,6 +36,47 @@
       0%, 96%, 100% { opacity: 1; }
       97.5% { opacity: 0.94; }
     }
+    @keyframes approval-capsule-glow {
+      0%, 100% {
+        border-color: rgba(255, 214, 74, 0.58);
+        box-shadow: 0 0 8px rgba(255, 198, 46, 0.28), inset 0 0 6px rgba(255, 232, 132, 0.14);
+      }
+      50% {
+        border-color: rgba(255, 252, 224, 0.98);
+        box-shadow: 0 0 15px rgba(255, 228, 104, 0.78), 0 0 4px rgba(255, 255, 255, 0.7), inset 0 0 10px rgba(255, 248, 184, 0.34);
+      }
+    }
+    @keyframes approval-shimmer-sweep {
+      0% { background-position: 200% 50%; }
+      100% { background-position: -40% 50%; }
+    }
+    @keyframes approval-beacon-twinkle {
+      0%, 100% {
+        transform: scale(0.84) rotate(0deg);
+        opacity: 0.76;
+        background: #ffd84d;
+        box-shadow: 0 0 6px #ffca28;
+      }
+      50% {
+        transform: scale(1.32) rotate(45deg);
+        opacity: 1;
+        background: #ffffff;
+        box-shadow: 0 0 10px #ffffff, 0 0 18px #ffd84d;
+      }
+    }
+    @keyframes approval-meta-pulse {
+      0%, 100% {
+        opacity: 0.88;
+        background: rgba(255, 200, 48, 0.18);
+        border-color: rgba(255, 220, 104, 0.55);
+      }
+      50% {
+        opacity: 1;
+        background: rgba(255, 226, 96, 0.38);
+        border-color: rgba(255, 253, 230, 0.98);
+        text-shadow: 0 0 8px rgba(255, 248, 188, 0.95);
+      }
+    }
 
     #shell {
       position: relative;
@@ -190,6 +231,16 @@
       background: #ff5c7c;
       box-shadow: 0 0 9px #ff5c7c;
     }
+    #shell.has-approval:not(.blind) #left-cap {
+      background: linear-gradient(135deg, rgba(255, 204, 56, 0.26), rgba(245, 132, 38, 0.22));
+      color: #fffbe6;
+      border-right-color: rgba(255, 232, 128, 0.65);
+      text-shadow: 0 0 8px rgba(255, 224, 96, 0.72);
+    }
+    #shell.has-approval .live-dot {
+      border-radius: 2px;
+      animation: approval-beacon-twinkle 0.92s ease-in-out infinite;
+    }
     .theme-bloomberg #shell:not(.blind) .live-dot,
     .theme-bloomberg #left-cap .live-dot {
       background: #ffffff;
@@ -342,16 +393,66 @@
     }
     .tone-red .item-meta { color: #f0b0be; }
 
+    /* Tone: gold & Sparkling Approval-Waiting State */
+    .tone-gold .item-dot { background: #ffe57f; box-shadow: 0 0 10px #ffd54f; }
+    .tone-gold .item-tag {
+      color: #fffbe6;
+      background: linear-gradient(135deg, rgba(255, 214, 64, 0.34), rgba(255, 148, 42, 0.30));
+      border: 1px solid rgba(255, 236, 140, 0.85);
+      text-shadow: 0 0 8px rgba(255, 224, 96, 0.8);
+    }
+    .tone-gold .item-title {
+      color: #fffdf0;
+      text-shadow: 0 0 10px rgba(255, 222, 92, 0.62);
+    }
+    .tone-gold .item-meta { color: #fff3b0; }
+
+    .ticker-item.is-approval {
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 226, 112, 0.72);
+      background: linear-gradient(
+        110deg,
+        rgba(255, 196, 46, 0.14) 0%,
+        rgba(255, 214, 82, 0.18) 36%,
+        rgba(255, 255, 240, 0.40) 50%,
+        rgba(255, 214, 82, 0.18) 64%,
+        rgba(255, 180, 36, 0.14) 100%
+      );
+      background-size: 230% 100%;
+      animation:
+        approval-capsule-glow 1.15s ease-in-out infinite,
+        approval-shimmer-sweep 1.75s linear infinite;
+    }
+    .ticker-item.is-approval:hover {
+      background: rgba(255, 222, 98, 0.28);
+    }
+    .ticker-item.is-approval .item-dot {
+      border-radius: 2px;
+      animation: approval-beacon-twinkle 0.88s ease-in-out infinite;
+    }
+    .ticker-item.is-approval .item-meta {
+      color: #fffbe8;
+      font-weight: 700;
+      padding: 0 5px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 234, 138, 0.75);
+      animation: approval-meta-pulse 1.15s ease-in-out infinite;
+    }
+
     /* Theme overrides for LED Matrix (stronger phosphor color on title) */
     .theme-led-matrix .tone-amber .item-title { color: #ffcf5c; text-shadow: 0 0 8px rgba(255, 184, 36, 0.72); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
     .theme-led-matrix .tone-green .item-title { color: #4dff9e; text-shadow: 0 0 8px rgba(54, 255, 154, 0.72); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
     .theme-led-matrix .tone-cyan  .item-title { color: #5ef0ff; text-shadow: 0 0 8px rgba(71, 235, 255, 0.72); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
     .theme-led-matrix .tone-red   .item-title { color: #ff6b86; text-shadow: 0 0 9px rgba(255, 77, 109, 0.8); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
+    .theme-led-matrix .tone-gold  .item-title { color: #fff4a3; text-shadow: 0 0 11px rgba(255, 232, 110, 0.95); font-family: "SF Mono", "Apple SD Gothic Neo", monospace; }
 
     /* Theme overrides for Bloomberg */
     .theme-bloomberg .item-title { text-shadow: none; color: #f8fafc; font-weight: 600; }
     .theme-bloomberg .tone-red .item-title { color: #fecdd3; }
+    .theme-bloomberg .tone-gold .item-title { color: #fef3c7; }
     .theme-bloomberg .item-meta { color: #94a3b8; }
+    .theme-bloomberg .ticker-item.is-approval .item-meta { color: #fef9c3; }
 
     /* Theme overrides for Glass Neon */
     .theme-glass-neon .item-tag { border-radius: 999px; padding: 1px 8px; }
@@ -500,14 +601,16 @@
     function buildItemsHtml(items) {
       if (!items || !items.length) return "";
       return items.map((it, idx) => {
-        const tone = it.tone || "amber";
-        const isLive = it.state === "RUN" || it.state === "ERR";
+        const isApproval = it.state === "APPROVAL";
+        const tone = it.tone || (isApproval ? "gold" : "amber");
+        const isLive = it.state === "RUN" || it.state === "ERR" || isApproval;
         const title = state.blindMode ? (it.blindTitle || "") : it.title;
         const meta = state.blindMode ? (it.blindMeta || "") : it.meta;
-        const tagPrefix = it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : "");
+        const tagPrefix = isApproval ? "✦ " : (it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : ""));
         const metaHtml = meta ? `<span class="item-meta">[${escapeHtml(meta)}]</span>` : "";
+        const extraCls = isApproval ? " is-approval" : "";
         return `
-          <span class="ticker-item tone-${escapeHtml(tone)}" data-idx="${idx}" data-id="${escapeHtml(it.id || idx)}">
+          <span class="ticker-item tone-${escapeHtml(tone)}${extraCls}" data-idx="${idx}" data-id="${escapeHtml(it.id || idx)}">
             ${isLive ? `<span class="item-dot"></span>` : ""}
             <span class="item-tag">${escapeHtml(tagPrefix)}${escapeHtml(it.tag)}</span>
             <span class="item-title">${escapeHtml(title)}</span>
@@ -589,8 +692,10 @@
           const idx = Number(node.getAttribute("data-idx"));
           const it = newItems[idx];
           if (!it) return;
-          node.className = `ticker-item tone-${it.tone || "amber"}`;
-          const isLive = it.state === "RUN" || it.state === "ERR";
+          const isApproval = it.state === "APPROVAL";
+          const tone = it.tone || (isApproval ? "gold" : "amber");
+          node.className = `ticker-item tone-${tone}${isApproval ? " is-approval" : ""}`;
+          const isLive = it.state === "RUN" || it.state === "ERR" || isApproval;
           let dotEl = node.querySelector(".item-dot");
           if (isLive && !dotEl) {
             dotEl = document.createElement("span");
@@ -616,7 +721,7 @@
           } else if (metaEl) {
             metaEl.remove();
           }
-          const tagPrefix = it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : "");
+          const tagPrefix = isApproval ? "✦ " : (it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : ""));
           if (tagEl) tagEl.textContent = tagPrefix + (it.tag || "");
         });
       }
@@ -628,11 +733,16 @@
 
     function updateLeftBadge() {
       const hasAlert = state.items.some((i) => i.state === "ERR");
+      const approvalCount = state.items.filter((i) => i.state === "APPROVAL").length;
       const activeCount = state.items.filter((i) => i.state === "RUN").length;
       shell.classList.toggle("has-alert", hasAlert);
+      shell.classList.toggle("has-approval", approvalCount > 0);
       shell.classList.toggle("blind", state.blindMode);
       if (state.blindMode) {
         leftLabel.textContent = "BLIND";
+      } else if (approvalCount > 0) {
+        const isKo = String(state.language || "en").startsWith("ko");
+        leftLabel.textContent = isKo ? `✦ 승인 · ${approvalCount}` : `✦ WAIT · ${approvalCount}`;
       } else if (activeCount > 0) {
         leftLabel.textContent = `LIVE · ${activeCount}`;
       } else {
@@ -806,8 +916,12 @@
         const hasRemovedItem = state.items.some((x) => !nextIds.has(x.id));
         const hasNewUrgent = incomingItems.some((x) => {
           const prev = prevById.get(x.id);
-          if (!prev) return x.state === "ERR" || x.source === "custom";
-          return (prev.state !== "ERR" && x.state === "ERR") || (x.source === "custom" && prev.title !== x.title);
+          if (!prev) return x.state === "ERR" || x.state === "APPROVAL" || x.source === "custom";
+          return (
+            (prev.state !== "ERR" && x.state === "ERR") ||
+            (prev.state !== "APPROVAL" && x.state === "APPROVAL") ||
+            (x.source === "custom" && prev.title !== x.title)
+          );
         });
 
         if (!state.items.length) {
