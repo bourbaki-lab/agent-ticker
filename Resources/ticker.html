@@ -18,18 +18,17 @@
     }
 
     @keyframes pulse-dot {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.35; transform: scale(0.8); }
+      0%, 100% { opacity: 0.92; transform: scale(1); }
+      50% { opacity: 0.42; transform: scale(0.88); }
     }
     @keyframes sparkle-twinkle {
-      0%, 100% { opacity: 0.4; transform: scale(0.86); }
-      45% { opacity: 1; transform: scale(1.22); }
-      72% { opacity: 0.6; transform: scale(0.96); }
+      0%, 100% { opacity: 0.32; }
+      50% { opacity: 0.62; }
     }
     @keyframes sheen-sweep {
       0% { transform: translateX(-160px) skewX(-24deg); opacity: 0; }
-      14% { opacity: 0.22; }
-      52% { opacity: 0.08; }
+      18% { opacity: 0.08; }
+      55% { opacity: 0.03; }
       100% { transform: translateX(calc(100vw + 220px)) skewX(-24deg); opacity: 0; }
     }
     @keyframes led-subtle-breathe {
@@ -38,16 +37,14 @@
     }
     @keyframes approval-capsule-glow {
       0%, 100% {
-        opacity: 0.24;
-        background-color: rgba(255, 184, 28, 0.02);
-        border-color: rgba(255, 204, 64, 0.18);
+        background-color: rgba(255, 196, 56, 0.04);
+        border-color: rgba(255, 208, 84, 0.20);
         box-shadow: 0 0 0 rgba(255, 198, 46, 0);
       }
-      38%, 66% {
-        opacity: 1;
-        background-color: rgba(255, 214, 58, 0.42);
-        border-color: rgba(255, 254, 232, 1);
-        box-shadow: 0 0 18px rgba(255, 222, 78, 0.98), 0 0 6px rgba(255, 255, 255, 0.9), inset 0 0 14px rgba(255, 246, 178, 0.52);
+      50% {
+        background-color: rgba(255, 204, 68, 0.14);
+        border-color: rgba(255, 226, 126, 0.56);
+        box-shadow: 0 0 6px rgba(255, 204, 68, 0.20);
       }
     }
     @keyframes approval-shimmer-sweep {
@@ -56,74 +53,66 @@
     }
     @keyframes approval-beacon-twinkle {
       0%, 100% {
-        transform: scale(0.72) rotate(0deg);
-        opacity: 0.22;
-        background: #ffca28;
-        box-shadow: 0 0 2px rgba(255, 202, 40, 0.25);
+        transform: scale(0.86);
+        opacity: 0.30;
+        background: #e6b83a;
+        box-shadow: none;
       }
-      44%, 58% {
-        transform: scale(1.38) rotate(45deg);
-        opacity: 1;
-        background: #ffffff;
-        box-shadow: 0 0 12px #ffffff, 0 0 20px #ffd84d;
+      50% {
+        transform: scale(1.08);
+        opacity: 0.96;
+        background: #ffe89a;
+        box-shadow: 0 0 5px rgba(255, 214, 78, 0.55);
       }
     }
     @keyframes approval-meta-pulse {
       0%, 100% {
-        opacity: 0.52;
-        background: rgba(255, 196, 42, 0.08);
-        border-color: rgba(255, 214, 92, 0.30);
-        text-shadow: none;
+        opacity: 0.66;
+        background: rgba(255, 196, 52, 0.07);
+        border-color: rgba(255, 214, 96, 0.24);
       }
-      44%, 58% {
+      50% {
         opacity: 1;
-        background: rgba(255, 224, 88, 0.46);
-        border-color: rgba(255, 254, 236, 1);
-        box-shadow: 0 0 10px rgba(255, 224, 88, 0.58);
-        text-shadow: 0 0 8px rgba(255, 250, 200, 0.98);
+        background: rgba(255, 208, 74, 0.20);
+        border-color: rgba(255, 232, 142, 0.58);
       }
     }
     @keyframes done-capsule-blink {
       0%, 100% {
-        opacity: 0.25;
-        background-color: rgba(38, 228, 138, 0.02);
-        border-color: rgba(58, 238, 152, 0.18);
-        box-shadow: 0 0 0 rgba(48, 240, 148, 0);
+        background-color: rgba(46, 212, 136, 0.03);
+        border-color: rgba(72, 220, 150, 0.16);
+        box-shadow: 0 0 0 rgba(48, 220, 140, 0);
       }
-      38%, 66% {
-        opacity: 1;
-        background-color: rgba(38, 245, 150, 0.40);
-        border-color: rgba(230, 255, 244, 1);
-        box-shadow: 0 0 18px rgba(48, 248, 158, 0.96), 0 0 5px rgba(232, 255, 246, 0.88), inset 0 0 14px rgba(132, 255, 202, 0.50);
+      50% {
+        background-color: rgba(46, 216, 138, 0.12);
+        border-color: rgba(112, 234, 174, 0.48);
+        box-shadow: 0 0 5px rgba(48, 218, 140, 0.16);
       }
     }
     @keyframes done-dot-blink {
       0%, 100% {
-        transform: scale(0.70);
-        opacity: 0.18;
-        background: #2ee58d;
-        box-shadow: 0 0 2px rgba(46, 229, 141, 0.2);
+        transform: scale(0.86);
+        opacity: 0.28;
+        background: #34c982;
+        box-shadow: none;
       }
-      44%, 58% {
-        transform: scale(1.34);
-        opacity: 1;
-        background: #f0fff8;
-        box-shadow: 0 0 11px #ffffff, 0 0 18px #36ff9a;
+      50% {
+        transform: scale(1.06);
+        opacity: 0.94;
+        background: #9ef5c8;
+        box-shadow: 0 0 5px rgba(56, 226, 146, 0.48);
       }
     }
     @keyframes done-meta-blink {
       0%, 100% {
-        opacity: 0.54;
-        background: rgba(42, 228, 138, 0.08);
-        border-color: rgba(74, 242, 162, 0.28);
-        text-shadow: none;
+        opacity: 0.66;
+        background: rgba(44, 212, 134, 0.06);
+        border-color: rgba(78, 224, 154, 0.22);
       }
-      44%, 58% {
+      50% {
         opacity: 1;
-        background: rgba(52, 242, 152, 0.42);
-        border-color: rgba(220, 255, 238, 0.98);
-        box-shadow: 0 0 9px rgba(52, 242, 152, 0.52);
-        text-shadow: 0 0 8px rgba(190, 255, 224, 0.95);
+        background: rgba(48, 218, 140, 0.18);
+        border-color: rgba(126, 238, 182, 0.52);
       }
     }
 
@@ -281,23 +270,23 @@
       box-shadow: 0 0 9px #ff5c7c;
     }
     #shell.has-approval:not(.blind) #left-cap {
-      background: linear-gradient(135deg, rgba(255, 204, 56, 0.26), rgba(245, 132, 38, 0.22));
-      color: #fffbe6;
-      border-right-color: rgba(255, 232, 128, 0.65);
-      text-shadow: 0 0 8px rgba(255, 224, 96, 0.72);
+      background: rgba(255, 198, 56, 0.12);
+      color: #fde68a;
+      border-right-color: rgba(255, 218, 108, 0.36);
+      text-shadow: none;
     }
     #shell.has-approval .live-dot {
       border-radius: 2px;
-      animation: approval-beacon-twinkle 0.86s ease-in-out infinite;
+      animation: approval-beacon-twinkle 1.85s ease-in-out infinite;
     }
     #shell.has-done-blink:not(.blind):not(.has-approval) #left-cap {
-      background: linear-gradient(135deg, rgba(46, 236, 146, 0.22), rgba(20, 150, 96, 0.20));
-      color: #e6fff3;
-      border-right-color: rgba(110, 250, 184, 0.62);
-      text-shadow: 0 0 8px rgba(62, 245, 158, 0.65);
+      background: rgba(46, 212, 136, 0.10);
+      color: #bbf7d0;
+      border-right-color: rgba(94, 224, 158, 0.32);
+      text-shadow: none;
     }
     #shell.has-done-blink:not(.blind):not(.has-approval) .live-dot {
-      animation: done-dot-blink 1.04s ease-in-out infinite;
+      animation: done-dot-blink 2.1s ease-in-out infinite;
     }
     .theme-bloomberg #shell:not(.blind) .live-dot,
     .theme-bloomberg #left-cap .live-dot {
@@ -351,7 +340,7 @@
       height: 7px;
       border-radius: 999px;
       margin-right: 6px;
-      animation: pulse-dot 1.25s ease-in-out infinite;
+      animation: pulse-dot 2.2s ease-in-out infinite;
       flex-shrink: 0;
     }
 
@@ -391,17 +380,17 @@
       pointer-events: none;
     }
     .sparkle {
-      animation: sparkle-twinkle 2.2s ease-in-out infinite;
+      animation: sparkle-twinkle 3.6s ease-in-out infinite;
     }
 
     /* High-legibility D+ & LED Color Tones */
     /* Tone: amber */
-    .tone-amber .item-dot { background: #ffd056; box-shadow: 0 0 8px #ffbe3b; }
+    .tone-amber .item-dot { background: #f2c44e; box-shadow: 0 0 4px rgba(255, 190, 59, 0.42); }
     .tone-amber .item-tag {
       color: #ffd970;
-      background: rgba(255, 196, 61, 0.16);
-      border: 1px solid rgba(255, 206, 92, 0.45);
-      text-shadow: 0 0 6px rgba(255, 196, 61, 0.5);
+      background: rgba(255, 196, 61, 0.14);
+      border: 1px solid rgba(255, 206, 92, 0.38);
+      text-shadow: none;
     }
     .tone-amber .item-title {
       color: #fff3d1;
@@ -451,87 +440,74 @@
     }
     .tone-red .item-meta { color: #f0b0be; }
 
-    /* Tone: gold & Sparkling Approval-Waiting State */
-    .tone-gold .item-dot { background: #ffe57f; box-shadow: 0 0 10px #ffd54f; }
+    /* Tone: gold & Calm Approval-Waiting State */
+    .tone-gold .item-dot { background: #f6ce58; box-shadow: 0 0 4px rgba(246, 206, 88, 0.45); }
     .tone-gold .item-tag {
-      color: #fffbe6;
-      background: linear-gradient(135deg, rgba(255, 214, 64, 0.34), rgba(255, 148, 42, 0.30));
-      border: 1px solid rgba(255, 236, 140, 0.85);
-      text-shadow: 0 0 8px rgba(255, 224, 96, 0.8);
+      color: #fef08a;
+      background: rgba(255, 198, 56, 0.16);
+      border: 1px solid rgba(255, 218, 108, 0.48);
+      text-shadow: none;
     }
     .tone-gold .item-title {
-      color: #fffdf0;
-      text-shadow: 0 0 10px rgba(255, 222, 92, 0.62);
+      color: #fef9c3;
+      text-shadow: none;
     }
-    .tone-gold .item-meta { color: #fff3b0; }
+    .tone-gold .item-meta { color: #fde68a; }
 
     .ticker-item.is-approval {
       padding: 2px 8px;
       border-radius: 6px;
-      border: 1px solid rgba(255, 226, 112, 0.72);
-      background-color: rgba(255, 196, 46, 0.14);
-      background-image: linear-gradient(
-        110deg,
-        rgba(255, 196, 46, 0.02) 0%,
-        rgba(255, 214, 82, 0.06) 38%,
-        rgba(255, 255, 240, 0.22) 50%,
-        rgba(255, 214, 82, 0.06) 62%,
-        rgba(255, 180, 36, 0.02) 100%
-      );
-      background-size: 230% 100%;
-      animation:
-        approval-capsule-glow 0.78s ease-in-out infinite,
-        approval-shimmer-sweep 1.55s linear infinite;
+      border: 1px solid rgba(255, 216, 102, 0.36);
+      background-color: rgba(255, 196, 46, 0.08);
+      animation: approval-capsule-glow 1.85s ease-in-out infinite;
     }
     #shell.hovering .ticker-item.is-approval,
     .ticker-item.is-approval:hover {
-      opacity: 1 !important;
       animation-play-state: paused;
-      background-color: rgba(255, 222, 98, 0.36);
-      border-color: rgba(255, 253, 228, 0.96);
+      background-color: rgba(255, 206, 74, 0.16);
+      border-color: rgba(255, 228, 132, 0.56);
     }
     .ticker-item.is-approval .item-dot {
       border-radius: 2px;
-      animation: approval-beacon-twinkle 0.78s ease-in-out infinite;
+      animation: approval-beacon-twinkle 1.85s ease-in-out infinite;
     }
     .ticker-item.is-approval .item-meta {
-      color: #fffef2;
-      font-weight: 700;
+      color: #fef3c7;
+      font-weight: 600;
       padding: 0 5px;
       border-radius: 4px;
-      border: 1px solid rgba(255, 234, 138, 0.78);
-      animation: approval-meta-pulse 0.78s ease-in-out infinite;
+      border: 1px solid rgba(255, 220, 112, 0.38);
+      animation: approval-meta-pulse 1.85s ease-in-out infinite;
     }
 
-    /* Blinking Report-Completed State (fresh DONE until clicked/acknowledged) */
+    /* Calm Blinking Report-Completed State (fresh DONE until clicked/acknowledged) */
     .ticker-item.is-done-blink {
       padding: 2px 8px;
       border-radius: 6px;
-      border: 1px solid rgba(92, 250, 174, 0.76);
-      background: rgba(42, 236, 146, 0.16);
-      animation: done-capsule-blink 0.90s ease-in-out infinite;
+      border: 1px solid rgba(86, 226, 158, 0.32);
+      background: rgba(46, 214, 136, 0.07);
+      animation: done-capsule-blink 2.1s ease-in-out infinite;
     }
     #shell.hovering .ticker-item.is-done-blink,
     .ticker-item.is-done-blink:hover {
-      opacity: 1 !important;
       animation-play-state: paused;
-      background-color: rgba(54, 242, 154, 0.34);
-      border-color: rgba(224, 255, 240, 0.96);
+      background-color: rgba(48, 218, 140, 0.15);
+      border-color: rgba(112, 234, 174, 0.52);
     }
     .ticker-item.is-done-blink .item-dot {
-      animation: done-dot-blink 0.90s ease-in-out infinite;
+      animation: done-dot-blink 2.1s ease-in-out infinite;
     }
     .ticker-item.is-done-blink .item-title {
-      color: #ecfff6;
-      text-shadow: 0 0 10px rgba(58, 248, 162, 0.58);
+      color: #dcfce7;
+      text-shadow: none;
     }
     .ticker-item.is-done-blink .item-meta {
-      color: #f0fff8;
-      font-weight: 700;
+      color: #bbf7d0;
+      font-weight: 600;
       padding: 0 5px;
       border-radius: 4px;
-      border: 1px solid rgba(132, 255, 196, 0.75);
-      animation: done-meta-blink 0.90s ease-in-out infinite;
+      border: 1px solid rgba(94, 228, 162, 0.36);
+      animation: done-meta-blink 2.1s ease-in-out infinite;
     }
 
     /* Theme overrides for LED Matrix (stronger phosphor color on title) */
@@ -551,14 +527,14 @@
 
     /* Theme overrides for Glass Neon */
     .theme-glass-neon .item-tag { border-radius: 999px; padding: 1px 8px; }
-    .theme-glass-neon .item-title { color: #f8fafc; }
+    .theme-glass-neon .item-title { color: #f1f5f9; text-shadow: none; }
     .theme-glass-neon .ticker-item.is-approval .item-title {
-      color: #fffbeb;
-      text-shadow: 0 0 11px rgba(255, 224, 92, 0.85);
+      color: #fef3c7;
+      text-shadow: none;
     }
     .theme-glass-neon .ticker-item.is-done-blink .item-title {
-      color: #e6fff4;
-      text-shadow: 0 0 11px rgba(56, 248, 160, 0.82);
+      color: #d1fae5;
+      text-shadow: none;
     }
 
     /* Right compact clock / hover status cap */
@@ -643,9 +619,12 @@
   <script>
     const state = {
       items: [],
+      lastRawItems: [],
       pendingItems: null,
       renderedSignature: "",
       ackedDone: new Map(),
+      ackedApproval: new Map(),
+      lastPressedItem: null,
       language: "en",
       blindMode: false,
       theme: "slim-amber",
@@ -693,38 +672,95 @@
         return `<span class="item-sep" style="color:#334155">|</span>`;
       }
       if (theme === "glass-neon") {
-        return `<span class="item-sep sparkle" style="color:#7cf5ff;text-shadow:0 0 8px #38e5ff;animation-delay:${delay}s">✦</span>`;
+        return `<span class="item-sep sparkle" style="color:rgba(148,226,242,0.52);animation-delay:${delay}s">✦</span>`;
       }
       if (theme === "led-matrix") {
-        return `<span class="item-sep sparkle" style="color:#ffbe3b;text-shadow:0 0 8px rgba(255,184,36,0.75);animation-delay:${delay}s">◆</span>`;
+        return `<span class="item-sep sparkle" style="color:rgba(255,190,59,0.58);animation-delay:${delay}s">◆</span>`;
       }
       // slim-amber (D+)
-      return `<span class="item-sep sparkle" style="color:#ffca52;text-shadow:0 0 6px rgba(255,196,61,0.55);animation-delay:${delay}s">✦</span>`;
+      return `<span class="item-sep sparkle" style="color:rgba(255,202,82,0.52);animation-delay:${delay}s">✦</span>`;
     }
 
+    const ACK_STORAGE_KEY = "agentTicker.ackedDone.v2";
+
+    function loadPersistedAcks() {
+      try {
+        if (typeof localStorage === "undefined" || !localStorage) return;
+        const raw = localStorage.getItem(ACK_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          Object.keys(parsed).slice(-160).forEach((k) => {
+            state.ackedDone.set(String(k), String(parsed[k]));
+          });
+        }
+      } catch (_) {}
+    }
+
+    function savePersistedAcks() {
+      try {
+        if (typeof localStorage === "undefined" || !localStorage) return;
+        const obj = {};
+        state.ackedDone.forEach((v, k) => { obj[k] = v; });
+        localStorage.setItem(ACK_STORAGE_KEY, JSON.stringify(obj));
+      } catch (_) {}
+    }
+
+    loadPersistedAcks();
+
     function doneAckToken(it) {
-      return String((it && (it.ackKey || it.ts || it.title)) || "done");
+      return String((it && (it.ackKey || it.title)) || "done");
+    }
+
+    function isDismissedDone(it) {
+      if (!it || it.state !== "DONE") return false;
+      return state.ackedDone.get(it.id) === doneAckToken(it);
     }
 
     function isBlinkingDone(it) {
       if (!it || it.state !== "DONE") return false;
       if (it.freshDone === false) return false;
-      return state.ackedDone.get(it.id) !== doneAckToken(it);
+      return !isDismissedDone(it);
+    }
+
+    function isBlinkingApproval(it) {
+      if (!it || it.state !== "APPROVAL") return false;
+      return state.ackedApproval.get(it.id) !== String(it.title || "approval");
+    }
+
+    function makeStandbyItem() {
+      const isKo = String(state.language || "en").startsWith("ko");
+      const d = new Date();
+      const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+      return {
+        id: "standby",
+        source: "system",
+        tag: "STANDBY",
+        state: "IDLE",
+        tone: "amber",
+        icon: "◆",
+        title: isKo ? "AI 에이전트 및 로컬 리소스 모니터링 중" : "Monitoring AI agents & local Mac metrics",
+        meta: hm,
+        blindTitle: "SYSTEM STANDBY · ALL QUIET",
+        blindMeta: hm,
+        action: { type: "none", target: "" }
+      };
     }
 
     function buildItemsHtml(items) {
       if (!items || !items.length) return "";
       return items.map((it, idx) => {
         const isApproval = it.state === "APPROVAL";
+        const isApprovalBlink = isBlinkingApproval(it);
         const isDoneBlink = !isApproval && isBlinkingDone(it);
         const tone = it.tone || (isApproval ? "gold" : (it.state === "DONE" ? "green" : "amber"));
         const isLive = it.state === "RUN" || it.state === "ERR" || isApproval;
-        const showDot = isLive || isDoneBlink;
+        const showDot = it.state === "RUN" || it.state === "ERR" || isApprovalBlink || isDoneBlink;
         const title = state.blindMode ? (it.blindTitle || "") : it.title;
         const meta = state.blindMode ? (it.blindMeta || "") : it.meta;
         const tagPrefix = isApproval ? "✦ " : (it.reasoning ? "💭 " : (!isLive && it.icon ? it.icon + " " : ""));
         const metaHtml = meta ? `<span class="item-meta">[${escapeHtml(meta)}]</span>` : "";
-        const extraCls = isApproval ? " is-approval" : (isDoneBlink ? " is-done-blink" : "");
+        const extraCls = isApprovalBlink ? " is-approval" : (isDoneBlink ? " is-done-blink" : "");
         return `
           <span class="ticker-item tone-${escapeHtml(tone)}${extraCls}" data-idx="${idx}" data-id="${escapeHtml(it.id || idx)}">
             ${showDot ? `<span class="item-dot"></span>` : ""}
@@ -809,11 +845,12 @@
           const it = newItems[idx];
           if (!it) return;
           const isApproval = it.state === "APPROVAL";
+          const isApprovalBlink = isBlinkingApproval(it);
           const isDoneBlink = !isApproval && isBlinkingDone(it);
           const tone = it.tone || (isApproval ? "gold" : (it.state === "DONE" ? "green" : "amber"));
-          node.className = `ticker-item tone-${tone}${isApproval ? " is-approval" : (isDoneBlink ? " is-done-blink" : "")}`;
+          node.className = `ticker-item tone-${tone}${isApprovalBlink ? " is-approval" : (isDoneBlink ? " is-done-blink" : "")}`;
           const isLive = it.state === "RUN" || it.state === "ERR" || isApproval;
-          const showDot = isLive || isDoneBlink;
+          const showDot = it.state === "RUN" || it.state === "ERR" || isApprovalBlink || isDoneBlink;
           let dotEl = node.querySelector(".item-dot");
           if (showDot && !dotEl) {
             dotEl = document.createElement("span");
@@ -852,10 +889,11 @@
     function updateLeftBadge() {
       const hasAlert = state.items.some((i) => i.state === "ERR");
       const approvalCount = state.items.filter((i) => i.state === "APPROVAL").length;
+      const approvalBlinkCount = state.items.filter((i) => isBlinkingApproval(i)).length;
       const activeCount = state.items.filter((i) => i.state === "RUN").length;
       const doneBlinkCount = state.items.filter((i) => isBlinkingDone(i)).length;
       shell.classList.toggle("has-alert", hasAlert);
-      shell.classList.toggle("has-approval", approvalCount > 0);
+      shell.classList.toggle("has-approval", approvalBlinkCount > 0);
       shell.classList.toggle("has-done-blink", doneBlinkCount > 0);
       shell.classList.toggle("blind", state.blindMode);
       if (state.blindMode) {
@@ -942,10 +980,33 @@
       flushPendingItems();
     }
 
+    function applyDismissAndRebuildNow() {
+      state.pendingItems = null;
+      state.pendingUrgent = false;
+      state.pendingSignature = null;
+      state.renderedSignature = "";
+      if (state.lastRawItems && state.lastRawItems.length) {
+        window.AgentTicker.updateFeed({ items: state.lastRawItems, _immediateAck: true });
+      }
+    }
+
     // Public API invoked by Swift WKWebView
     window.AgentTicker = {
       setHover,
       resumeAfterClick,
+
+      recordAck(info) {
+        if (!info || !info.id) return;
+        if (info.state === "APPROVAL") {
+          if (state.ackedApproval.get(info.id) === String(info.ackKey || "approval")) return;
+          state.ackedApproval.set(info.id, String(info.ackKey || "approval"));
+        } else {
+          if (state.ackedDone.get(info.id) === String(info.ackKey || "done")) return;
+          state.ackedDone.set(info.id, String(info.ackKey || "done"));
+          savePersistedAcks();
+        }
+        applyDismissAndRebuildNow();
+      },
 
       applyConfig(cfg) {
         if (!cfg) return;
@@ -1007,7 +1068,28 @@
 
       updateFeed(payload) {
         if (!payload || !Array.isArray(payload.items)) return;
+        state.lastRawItems = payload.items.slice();
         let incomingItems = payload.items;
+        let ackDirty = false;
+        incomingItems.forEach((x) => {
+          if (!x) return;
+          if (x.state !== "DONE" && state.ackedDone.has(x.id)) {
+            state.ackedDone.delete(x.id);
+            ackDirty = true;
+          }
+          if (x.state !== "APPROVAL" && state.ackedApproval.has(x.id)) {
+            state.ackedApproval.delete(x.id);
+          }
+        });
+        if (state.ackedDone.size > 160) {
+          const firstKey = state.ackedDone.keys().next().value;
+          if (firstKey !== undefined) {
+            state.ackedDone.delete(firstKey);
+            ackDirty = true;
+          }
+        }
+        if (ackDirty) savePersistedAcks();
+
         if (Array.isArray(state.enabledSources)) {
           const allowed = new Set(state.enabledSources);
           incomingItems = incomingItems.filter((x) => !x.source || allowed.has(x.source) || x.id === "standby");
@@ -1019,16 +1101,15 @@
             return;
           }
         }
-        incomingItems.forEach((x) => {
-          if (x && x.state !== "DONE") {
-            state.ackedDone.delete(x.id);
-          }
-        });
-        if (state.ackedDone.size > 160) {
-          const firstKey = state.ackedDone.keys().next().value;
-          if (firstKey !== undefined) state.ackedDone.delete(firstKey);
+
+        const hadAnyVisibleBeforeDismiss = incomingItems.length > 0;
+        // Clicked/acknowledged DONE items disappear immediately until that session starts/finishes a new turn
+        incomingItems = incomingItems.filter((x) => !isDismissedDone(x));
+        if (!incomingItems.length && hadAnyVisibleBeforeDismiss) {
+          incomingItems = [makeStandbyItem()];
         }
-        // Surface unacknowledged blinking DONE reports ahead of background RUN items; once clicked/acked, let RUN lead
+
+        // Surface unacknowledged blinking DONE reports ahead of background RUN items
         incomingItems = incomingItems
           .map((item, idx) => ({ item, idx }))
           .sort((a, b) => {
@@ -1047,6 +1128,7 @@
         const sig = JSON.stringify(incomingItems.map((x) => [
           x.id, x.tag, x.state, x.tone, !!x.reasoning,
           x.freshDone !== false, x.ackKey || "",
+          isBlinkingApproval(x),
           x.title || "", x.meta || "",
           x.blindTitle || "", x.blindMeta || "",
           x.action || null
@@ -1076,7 +1158,7 @@
           );
         });
 
-        if (!state.items.length) {
+        if (payload._immediateAck || !state.items.length) {
           state.renderedSignature = sig;
           renderImmediate(incomingItems);
         } else if (updateInPlaceIfSameIds(incomingItems)) {
@@ -1129,25 +1211,71 @@
       postToHost({ cmd: "openSettings" });
     });
 
-    viewport.addEventListener("click", (e) => {
-      const el = e.target && typeof e.target.closest === "function" ? e.target.closest(".ticker-item") : null;
-      const idx = el ? Number(el.getAttribute("data-idx")) : -1;
-      const item = idx >= 0 ? state.items[idx] : null;
-      if (item && item.state === "DONE") {
-        state.ackedDone.set(item.id, doneAckToken(item));
-        for (const container of [set1, set2]) {
-          container.querySelectorAll(".ticker-item").forEach((node) => {
-            if (Number(node.getAttribute("data-idx")) === idx || node.getAttribute("data-id") === String(item.id)) {
-              node.classList.remove("is-done-blink");
-              const dotEl = node.querySelector(".item-dot");
-              if (dotEl) dotEl.remove();
-            }
-          });
-        }
-        syncFillAndMeasure();
-        updateLeftBadge();
+    function resolveItemElFromEvent(e) {
+      let node = e && e.target ? e.target : null;
+      if (node && node.nodeType && node.nodeType !== 1 && node.parentElement) {
+        node = node.parentElement;
       }
-      if (item && item.action) {
+      if (node && typeof node.closest === "function") {
+        const hit = node.closest(".ticker-item");
+        if (hit) return hit;
+      }
+      if (e && typeof e.clientX === "number" && typeof e.clientY === "number" && typeof document.elementFromPoint === "function") {
+        const ptNode = document.elementFromPoint(e.clientX, e.clientY);
+        if (ptNode && typeof ptNode.closest === "function") {
+          const hit = ptNode.closest(".ticker-item");
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+
+    function capturePressTarget(e) {
+      if (e && typeof e.button === "number" && e.button !== 0) return;
+      const el = resolveItemElFromEvent(e);
+      if (el) {
+        state.lastPressedItem = {
+          id: el.getAttribute("data-id"),
+          idx: Number(el.getAttribute("data-idx")),
+          ts: Date.now()
+        };
+      }
+    }
+
+    viewport.addEventListener("pointerdown", capturePressTarget);
+    viewport.addEventListener("mousedown", capturePressTarget);
+
+    viewport.addEventListener("click", (e) => {
+      let el = resolveItemElFromEvent(e);
+      let dataId = el ? el.getAttribute("data-id") : null;
+      let idx = el ? Number(el.getAttribute("data-idx")) : -1;
+      if (!el && state.lastPressedItem && (Date.now() - state.lastPressedItem.ts) <= 900) {
+        dataId = state.lastPressedItem.id;
+        idx = state.lastPressedItem.idx;
+      }
+      state.lastPressedItem = null;
+
+      let item = null;
+      if (dataId != null) {
+        item = state.items.find((x) => String(x.id) === String(dataId)) || null;
+      }
+      if (!item && idx >= 0 && idx < state.items.length) {
+        item = state.items[idx];
+      }
+
+      if (item && item.state === "DONE") {
+        const token = doneAckToken(item);
+        state.ackedDone.set(item.id, token);
+        savePersistedAcks();
+        postToHost({ cmd: "ackItem", id: item.id, ackKey: token, state: "DONE" });
+        applyDismissAndRebuildNow();
+      } else if (item && item.state === "APPROVAL") {
+        const token = String(item.title || "approval");
+        state.ackedApproval.set(item.id, token);
+        postToHost({ cmd: "ackItem", id: item.id, ackKey: token, state: "APPROVAL" });
+        applyDismissAndRebuildNow();
+      }
+      if (item && item.action && item.action.type !== "none") {
         postToHost({ cmd: "openAction", action: item.action });
       }
       resumeAfterClick();

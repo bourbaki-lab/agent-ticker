@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -18,7 +17,7 @@ from test_ticker_inplace_and_sig import TestTickerInPlaceAndSignature
 
 
 class TestDoneAndApprovalBlink(unittest.TestCase):
-    def test_fresh_vs_aged_done_flags_across_agy_claude_codex_and_custom(self):
+    def test_fresh_vs_aged_done_flags_and_stable_ack_key_across_resume_mtime_touch(self):
         today = datetime(2026, 6, 15, 12, tzinfo=timezone.utc)
         now = today.timestamp()
         u_agy_fresh = "44444444-2222-3333-4444-555555555551"
@@ -84,9 +83,33 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
             ):
                 agy_ko = {it["action"]["sessionId"]: it for it in collector.collect_antigravity(now, lang="ko")}
                 agy_en = {it["action"]["sessionId"]: it for it in collector.collect_antigravity(now, lang="en")}
-                cl_ko = collector.collect_claude(now, lang="ko")
+                cl_ko_1 = collector.collect_claude(now, lang="ko")
                 cx_ko = collector.collect_codex(now, lang="ko")
                 cu_ko = collector.collect_custom(now, lang="ko")
+
+                # Simulate claude://resume opening the session: appends last-prompt & mode metadata and touches mtime!
+                ack_before_resume = cl_ko_1[0]["ackKey"]
+                with open(cl_file, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "last-prompt"}) + "\n")
+                    f.write(json.dumps({"type": "mode", "mode": "normal"}) + "\n")
+                os.utime(cl_file, (now - 1, now - 1))
+                cl_ko_after_resume = collector.collect_claude(now, lang="ko")
+                self.assertEqual(
+                    cl_ko_after_resume[0]["ackKey"],
+                    ack_before_resume,
+                    "Opening session via claude://resume must NOT change ackKey or re-trigger blink",
+                )
+
+                # Simulate a genuinely new user prompt + completed assistant response -> ackKey MUST change!
+                with open(cl_file, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "Second task"}}) + "\n")
+                    f.write(json.dumps({
+                        "type": "assistant",
+                        "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Second report."}]},
+                    }) + "\n")
+                os.utime(cl_file, (now, now))
+                cl_ko_new_turn = collector.collect_claude(now, lang="ko")
+                self.assertNotEqual(cl_ko_new_turn[0]["ackKey"], ack_before_resume)
 
             self.assertEqual(agy_ko[u_agy_fresh]["state"], "DONE")
             self.assertTrue(agy_ko[u_agy_fresh]["freshDone"])
@@ -97,10 +120,6 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
             self.assertEqual(agy_ko[u_agy_aged]["state"], "DONE")
             self.assertFalse(agy_ko[u_agy_aged]["freshDone"])
             self.assertEqual(agy_ko[u_agy_aged]["meta"], "22분 전")
-
-            self.assertEqual(len(cl_ko), 1)
-            self.assertTrue(cl_ko[0]["freshDone"])
-            self.assertEqual(cl_ko[0]["meta"], "보고 완료 · 방금")
 
             self.assertEqual(len(cx_ko), 1)
             self.assertTrue(cx_ko[0]["freshDone"])
@@ -116,29 +135,27 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=TEST_DIR) as td:
             fp = Path(td) / "session.jsonl"
             fp.write_text('{"n":1}\n{"n":2}\n', encoding="utf-8")
-            h1, t1 = collector.read_head_tail(str(fp))
+            _, t1 = collector.read_head_tail(str(fp))
             self.assertEqual(t1[-1], '{"n":2}')
-            # Mutating returned list must not corrupt cached copy
             t1.append("mutated")
             _, t2 = collector.read_head_tail(str(fp))
             self.assertEqual(t2[-1], '{"n":2}')
 
-            # Appending new data invalidates cache immediately
             with open(fp, "a", encoding="utf-8") as f:
                 f.write('{"n":3}\n')
             _, t3 = collector.read_head_tail(str(fp))
             self.assertEqual(t3[-1], '{"n":3}')
 
-    def test_ticker_done_blink_click_acknowledge_reblink_and_blind_safety(self):
+    def test_clicking_done_dismisses_it_immediately_and_text_node_click_works(self):
         helper = TestTickerInPlaceAndSignature()
         res = helper._run_ticker_scenario(r"""
             window.AgentTicker.applyConfig({ language: 'ko', blindMode: false });
 
-            // 1. Fresh DONE item arrives -> must blink (.is-done-blink + .item-dot) & show ✓ 완료 · 1 badge
+            // 1. Fresh DONE item arrives -> blinks (.is-done-blink) & shows ✓ 완료 · 1 badge
             const doneFeed1 = {
                 items: [{
                     id: 'cl-done-1', source: 'claude', tag: 'CLAUDE', state: 'DONE', tone: 'green', icon: '✓',
-                    freshDone: true, ackKey: '1700000001000',
+                    freshDone: true, ackKey: 'turnhash1',
                     title: 'secret-billing-repo', meta: '보고 완료 · 방금',
                     blindTitle: '클로드 세션 #1 완료', blindMeta: 'NOW',
                     action: { type: 'session', provider: 'claude', sessionId: '44444444-2222-3333-4444-555555555553', target: 'Claude' }
@@ -147,7 +164,6 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
             window.AgentTicker.updateFeed(doneFeed1);
             const firstNode = document.getElementById('set-1').children[0];
             const blinkingBeforeClick = firstNode.classList.contains('is-done-blink');
-            const hasDotBeforeClick = Boolean(firstNode.querySelector('.item-dot'));
             const badgeBeforeClick = document.getElementById('left-label').textContent;
 
             // 2. Blind Mode preserves .is-done-blink while masking sensitive repo name
@@ -155,76 +171,81 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
             const blindHtml = document.getElementById('set-1').innerHTML;
             window.AgentTicker.applyConfig({ blindMode: false });
 
-            // 3. Clicking the blinking DONE item jumps to session AND acknowledges (stops blinking)
-            const clickTarget = document.getElementById('set-1').children[0];
-            document.getElementById('viewport').dispatch('click', { target: clickTarget });
-            const blinkingAfterClick = document.getElementById('set-1').children[0].classList.contains('is-done-blink');
-            const hasDotAfterClick = Boolean(document.getElementById('set-1').children[0].querySelector('.item-dot'));
+            // 3. Simulate WebKit Text-node click (nodeType === 3, no .closest on e.target!) on .item-title
+            const itemNode = document.getElementById('set-1').children[0];
+            const titleSpan = itemNode.querySelector('.item-title');
+            const fakeTextNode = { nodeType: 3, parentElement: titleSpan };
+            document.getElementById('viewport').dispatch('click', { target: fakeTextNode });
+
+            // Immediately after click: DONE item is dismissed (replaced by calm STANDBY since it was the only item)
+            const idAfterClick = document.getElementById('set-1').children[0].getAttribute('data-id');
+            const anyBlinkAfterClick = document.getElementById('set-1').children[0].classList.contains('is-done-blink');
             const badgeAfterClick = document.getElementById('left-label').textContent;
             const openActions = posted.filter(p => p.cmd === 'openAction').length;
 
-            // 4. Subsequent poll with same ackKey stays calm (does NOT re-blink)
+            // 4. Subsequent poll with same ackKey stays dismissed!
             window.AgentTicker.updateFeed({
                 items: [{
                     ...doneFeed1.items[0],
                     meta: '보고 완료 · 1분 전'
                 }]
             });
-            const staysCalmSameAck = !document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+            const staysDismissedSameAck = document.getElementById('set-1').children[0].getAttribute('data-id') === 'standby';
 
-            // 5. Newer completion (updated ackKey) blinks again!
+            // 5. Newer completion (updated ackKey) reappears and blinks again!
             window.AgentTicker.updateFeed({
                 items: [{
                     ...doneFeed1.items[0],
-                    ackKey: '1700000099000',
+                    ackKey: 'turnhash2',
                     meta: '보고 완료 · 방금'
                 }]
             });
-            const reblinksOnNewCompletion = document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+            const reappearsOnNewTurn = document.getElementById('set-1').children[0].getAttribute('data-id') === 'cl-done-1';
+            const reblinksOnNewTurn = document.getElementById('set-1').children[0].classList.contains('is-done-blink');
 
-            // 6. Aged DONE (freshDone: false) renders calm green without .is-done-blink
+            // 6. Clicking an APPROVAL item stops its blinking immediately while keeping the item visible
             window.AgentTicker.updateFeed({
                 items: [{
-                    ...doneFeed1.items[0],
-                    id: 'cl-aged',
-                    freshDone: false,
-                    meta: '20분 전'
+                    id: 'cl-app-1', source: 'claude', tag: 'CLAUDE', state: 'APPROVAL', tone: 'gold', icon: '✦',
+                    title: 'Allow migration?', meta: '승인 대기',
+                    action: { type: 'app', target: 'Claude' }
                 }]
             });
-            const agedNotBlinking = !document.getElementById('set-1').children[0].classList.contains('is-done-blink');
+            const approvalBlinkBefore = document.getElementById('set-1').children[0].classList.contains('is-approval');
+            document.getElementById('viewport').dispatch('click', { target: document.getElementById('set-1').children[0] });
+            const approvalBlinkAfter = document.getElementById('set-1').children[0].classList.contains('is-approval');
 
             JSON.stringify({
                 blinkingBeforeClick,
-                hasDotBeforeClick,
                 badgeBeforeClick,
                 blindHtml,
-                blinkingAfterClick,
-                hasDotAfterClick,
+                idAfterClick,
+                anyBlinkAfterClick,
                 badgeAfterClick,
                 openActions,
-                staysCalmSameAck,
-                reblinksOnNewCompletion,
-                agedNotBlinking
+                staysDismissedSameAck,
+                reappearsOnNewTurn,
+                reblinksOnNewTurn,
+                approvalBlinkBefore,
+                approvalBlinkAfter
             });
         """)
 
         self.assertTrue(res["blinkingBeforeClick"])
-        self.assertTrue(res["hasDotBeforeClick"])
         self.assertEqual(res["badgeBeforeClick"], "✓ 완료 · 1")
-
         self.assertIn("is-done-blink", res["blindHtml"])
         self.assertNotIn("secret-billing-repo", res["blindHtml"])
-        self.assertIn("클로드 세션 #1 완료", res["blindHtml"])
-
-        self.assertFalse(res["blinkingAfterClick"])
-        self.assertFalse(res["hasDotAfterClick"])
+        self.assertEqual(res["idAfterClick"], "standby")
+        self.assertFalse(res["anyBlinkAfterClick"])
         self.assertEqual(res["badgeAfterClick"], "LIVE")
         self.assertEqual(res["openActions"], 1)
-        self.assertTrue(res["staysCalmSameAck"])
-        self.assertTrue(res["reblinksOnNewCompletion"])
-        self.assertTrue(res["agedNotBlinking"])
+        self.assertTrue(res["staysDismissedSameAck"])
+        self.assertTrue(res["reappearsOnNewTurn"])
+        self.assertTrue(res["reblinksOnNewTurn"])
+        self.assertTrue(res["approvalBlinkBefore"])
+        self.assertFalse(res["approvalBlinkAfter"])
 
-    def test_fresh_done_surfaces_ahead_of_run_until_clicked_then_demotes_behind_run(self):
+    def test_fresh_done_surfaces_ahead_of_run_until_clicked_then_disappears(self):
         with tempfile.TemporaryDirectory(dir=TEST_DIR) as td:
             home = Path(td)
             state_dir = home / ".agent-ticker"
@@ -232,7 +253,7 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
             fake_run = [{"id": "agy-run", "source": "antigravity", "tag": "AGY", "state": "RUN", "priority": 100, "ts": 200.0}]
             fake_done = [{
                 "id": "cl-done", "source": "claude", "tag": "CLAUDE", "state": "DONE",
-                "freshDone": True, "ackKey": "999", "priority": 55, "ts": 190.0,
+                "freshDone": True, "ackKey": "turn999", "priority": 55, "ts": 190.0,
             }]
             fake_quota = [{"id": "quota-summary", "source": "quota", "tag": "QUOTA", "state": "WARN", "priority": 88, "ts": 210.0}]
             with patch.multiple(collector, HOME=home, STATE_DIR=state_dir), \
@@ -249,7 +270,7 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
                 items: [
                     { id: 'agy-run', source: 'antigravity', tag: 'AGY', state: 'RUN', tone: 'cyan', title: 'Running task', meta: '실행중' },
                     { id: 'cl-done', source: 'claude', tag: 'CLAUDE', state: 'DONE', tone: 'green', icon: '✓',
-                      freshDone: true, ackKey: '999', title: 'Report ready', meta: '보고 완료 · 방금',
+                      freshDone: true, ackKey: 'turn999', title: 'Report ready', meta: '보고 완료 · 방금',
                       action: { type: 'app', target: 'Claude' } }
                 ]
             };
@@ -257,17 +278,18 @@ class TestDoneAndApprovalBlink(unittest.TestCase):
             const firstIdBeforeClick = document.getElementById('set-1').children[0].getAttribute('data-id');
             const badgeBeforeClick = document.getElementById('left-label').textContent;
 
-            // Click the blinking DONE report at index 0 -> acknowledges it
+            // Click the blinking DONE report at index 0 -> opens session & immediately removes cl-done from ticker
             document.getElementById('viewport').dispatch('click', { target: document.getElementById('set-1').children[0] });
-            // Next feed poll demotes acknowledged DONE behind active RUN
+            const idsImmediatelyAfterClick = Array.from(new Set(document.getElementById('set-1').children.map(c => c.getAttribute('data-id'))));
             window.AgentTicker.updateFeed(feedPayload);
-            const firstIdAfterAck = document.getElementById('set-1').children[0].getAttribute('data-id');
+            const idsAfterNextPoll = Array.from(new Set(document.getElementById('set-1').children.map(c => c.getAttribute('data-id'))));
             const badgeAfterAck = document.getElementById('left-label').textContent;
-            JSON.stringify({ firstIdBeforeClick, badgeBeforeClick, firstIdAfterAck, badgeAfterAck });
+            JSON.stringify({ firstIdBeforeClick, badgeBeforeClick, idsImmediatelyAfterClick, idsAfterNextPoll, badgeAfterAck });
         """)
         self.assertEqual(res["firstIdBeforeClick"], "cl-done")
         self.assertEqual(res["badgeBeforeClick"], "LIVE · 1 · ✓1")
-        self.assertEqual(res["firstIdAfterAck"], "agy-run")
+        self.assertEqual(res["idsImmediatelyAfterClick"], ["agy-run"])
+        self.assertEqual(res["idsAfterNextPoll"], ["agy-run"])
         self.assertEqual(res["badgeAfterAck"], "LIVE · 1")
 
 

@@ -18,6 +18,12 @@ final class TickerFloatingPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+final class FirstMouseWebView: WKWebView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        return true
+    }
+}
+
 final class TickerHostView: NSView {
     var onMouseExited: (() -> Void)?
     private var trackingArea: NSTrackingArea?
@@ -55,6 +61,7 @@ final class TickerWindowController: NSObject, WKScriptMessageHandler, WKNavigati
 
     var onToggleBlind: (() -> Void)?
     var onOpenAction: (([String: Any]) -> Void)?
+    var onAckItem: ((String, String, String) -> Void)?
     var onContextMenu: (() -> Void)?
     var onOpenSettings: (() -> Void)?
 
@@ -84,7 +91,7 @@ final class TickerWindowController: NSObject, WKScriptMessageHandler, WKNavigati
         hostView = TickerHostView(frame: NSRect(origin: .zero, size: initialFrame.size))
         hostView.autoresizingMask = [.width, .height]
 
-        webView = WKWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: wkConfig)
+        webView = FirstMouseWebView(frame: NSRect(origin: .zero, size: initialFrame.size), configuration: wkConfig)
         webView.autoresizingMask = [.width, .height]
         webView.setValue(false, forKey: "drawsBackground")
 
@@ -167,6 +174,15 @@ final class TickerWindowController: NSObject, WKScriptMessageHandler, WKNavigati
         }
     }
 
+    func syncAck(id: String, ackKey: String, itemState: String) {
+        guard isWebReady else { return }
+        let payload: [String: String] = ["id": id, "ackKey": ackKey, "state": itemState]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let raw = String(data: data, encoding: .utf8) else { return }
+        let safe = sanitizeForJS(raw)
+        webView.evaluateJavaScript("window.AgentTicker && window.AgentTicker.recordAck(\(safe));", completionHandler: nil)
+    }
+
     func pushFeed(jsonString: String) {
         let safeJSON = sanitizeForJS(jsonString)
         latestFeedJSON = safeJSON
@@ -241,6 +257,12 @@ final class TickerWindowController: NSObject, WKScriptMessageHandler, WKNavigati
             if let act = body["action"] as? [String: Any] {
                 onOpenAction?(act)
             }
+        case "ackItem":
+            if let itemId = body["id"] as? String {
+                let ackKey = (body["ackKey"] as? String) ?? ""
+                let st = (body["state"] as? String) ?? "DONE"
+                onAckItem?(itemId, ackKey, st)
+            }
         case "contextMenu":
             resumeAfterClick()
             onContextMenu?()
@@ -265,6 +287,7 @@ final class TickerClusterController {
 
     var onToggleBlind: (() -> Void)?
     var onOpenAction: (([String: Any]) -> Void)?
+    var onAckItem: ((String, String, String) -> Void)?
     var onContextMenu: (() -> Void)?
     var onOpenSettings: (() -> Void)?
 
@@ -317,6 +340,12 @@ final class TickerClusterController {
                 ctrl = TickerWindowController()
                 ctrl.onToggleBlind = { [weak self] in self?.onToggleBlind?() }
                 ctrl.onOpenAction = { [weak self] act in self?.onOpenAction?(act) }
+                ctrl.onAckItem = { [weak self] itemId, ackKey, st in
+                    guard let self = self else { return }
+                    for peer in self.controllers.values {
+                        peer.syncAck(id: itemId, ackKey: ackKey, itemState: st)
+                    }
+                }
                 ctrl.onContextMenu = { [weak self] in self?.onContextMenu?() }
                 ctrl.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
                 controllers[key] = ctrl

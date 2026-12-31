@@ -48,7 +48,7 @@ MAX_AGE_SECONDS = 6 * 3600
 ACTIVE_WINDOW_SECONDS = 110
 LONG_RUNNING_GRACE_SECONDS = 15 * 60
 RECENT_DONE_SECONDS = 35 * 60
-DONE_BLINK_SECONDS = 15 * 60
+DONE_BLINK_SECONDS = 5 * 60
 VALID_SOURCES = ("antigravity", "claude", "codex", "quota", "system", "custom")
 
 # ---------- Bilingual Strings (EN / KO) ----------
@@ -442,11 +442,12 @@ _HEAD_TAIL_CACHE: Dict[Tuple[str, int, int], Tuple[Tuple[int, int, int], List[st
 _HEAD_TAIL_CACHE_MAX = 192
 
 
-def _format_done_meta(mt: float, now: float, lang: str) -> Tuple[str, bool, str]:
+def _format_done_meta(mt: float, now: float, lang: str, turn_sig: str = "") -> Tuple[str, bool, str]:
     fresh = bool(now - mt <= DONE_BLINK_SECONDS)
     age = format_age(mt, now, lang)
     meta = f"{_t(lang, 'done_report')} · {age}" if fresh else age
-    return meta, fresh, f"{int(mt * 1000)}"
+    ack_token = turn_sig or f"{int(mt)}"
+    return meta, fresh, ack_token
 
 
 def read_head_tail(path: str, head_bytes: int = 65536, tail_bytes: int = 98304) -> Tuple[List[str], List[str]]:
@@ -917,6 +918,8 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
                     if _is_substantive_gist(g):
                         user_gist = g
 
+        turn_events = 0
+        last_turn_line = ""
         for ln in tail_lines:
             try:
                 o = json.loads(ln)
@@ -925,6 +928,9 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
             if not isinstance(o, dict):
                 continue
             t = o.get("type", "")
+            if t in ("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"):
+                turn_events += 1
+                last_turn_line = ln[:240]
             last_type = t if isinstance(t, str) else ""
             step_status = str(o.get("status") or "").upper()
             if t == "USER_INPUT":
@@ -1088,7 +1094,8 @@ def collect_antigravity(now: float, lang: str = "en", reasoning_mode: bool = Tru
         elif is_recent_done:
             state, tone, icon = "DONE", "green", "✓"
             display_title = redact_and_compress(base_headline, 28)
-            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang)
+            agy_sig = hashlib.sha1(f"{turn_events}|{last_turn_line}".encode("utf-8", "ignore")).hexdigest()[:12]
+            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang, turn_sig=agy_sig)
             blind_title = _t(lang, "session_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
@@ -1198,6 +1205,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             if o.get("type") == "custom-title" and o.get("customTitle"):
                 custom_title = str(o["customTitle"])
 
+        claude_turn_events = 0
+        last_claude_turn_line = ""
         for ln in tail_lines:
             try:
                 o = json.loads(ln)
@@ -1206,6 +1215,9 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
             if not isinstance(o, dict):
                 continue
             t = o.get("type", "")
+            if t in ("user", "assistant"):
+                claude_turn_events += 1
+                last_claude_turn_line = ln[:240]
             if t in ("user", "assistant", "call-started", "tools-used"):
                 last_event_type = t
             elif t in ("system", "last-prompt", "custom-title") and not last_event_type:
@@ -1367,7 +1379,8 @@ def collect_claude(now: float, lang: str = "en", reasoning_mode: bool = True) ->
         elif is_recent_done:
             state, tone, icon = "DONE", "green", "✓"
             display_title = title_clean
-            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang)
+            cl_sig = hashlib.sha1(f"{claude_turn_events}|{last_claude_turn_line}".encode("utf-8", "ignore")).hexdigest()[:12]
+            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang, turn_sig=cl_sig)
             blind_title = _t(lang, "claude_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
@@ -1531,6 +1544,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
                             if first_user_msg:
                                 break
 
+        codex_turn_events = 0
+        last_codex_turn_line = ""
         for ln in tail_lines:
             try:
                 o = json.loads(ln)
@@ -1541,6 +1556,11 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
             t = o.get("type")
             p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
             pt = p.get("type")
+            if (t == "event_msg" and pt in ("task_started", "task_complete", "turn_aborted")) or (
+                t == "response_item" and pt == "message"
+            ):
+                codex_turn_events += 1
+                last_codex_turn_line = ln[:240]
             if t == "event_msg":
                 if pt == "task_started":
                     task_state = "started"
@@ -1807,7 +1827,8 @@ def collect_codex(now: float, lang: str = "en", reasoning_mode: bool = True) -> 
         elif task_state != "started" and now - mt <= RECENT_DONE_SECONDS:
             state, tone, icon = "DONE", "green", "✓"
             display_title = redact_and_compress(base_title, 30)
-            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang)
+            cx_sig = hashlib.sha1(f"{codex_turn_events}|{last_codex_turn_line}".encode("utf-8", "ignore")).hexdigest()[:12]
+            meta, fresh_done, ack_key = _format_done_meta(mt, now, lang, turn_sig=cx_sig)
             blind_title = _t(lang, "codex_done", n=len(items) + 1)
             blind_meta = format_age_blind(mt, now)
         else:
